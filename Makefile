@@ -11,7 +11,7 @@ BUILD_DIR = build
 HOSTCC ?= gcc
 HOSTCFLAGS = -Wall -Wextra -O2 -Iinclude
 
-.PHONY: all gold lib demo watch check dyno step run transfer transfer-check episode episode-check episode-proof show host-check clean help
+.PHONY: all gold lib demo watch check dyno step run transfer transfer-check episode episode-check episode-proof show host-check sim sim-check clean help
 
 all: gold lib demo
 
@@ -96,6 +96,16 @@ host-check: $(BUILD_DIR)/gputronic_law.o tests/test_gputronic_law.c include/gput
 	$(HOSTCC) $(HOSTCFLAGS) -o $(BUILD_DIR)/test_gputronic_law tests/test_gputronic_law.c $(BUILD_DIR)/gputronic_law.o -lm
 	./$(BUILD_DIR)/test_gputronic_law
 
+# Host-only plant. Does not call nvcc.
+sim: $(BUILD_DIR)/gputronic_sim
+	./$(BUILD_DIR)/gputronic_sim
+
+sim-check: $(BUILD_DIR)/gputronic_sim
+	./$(BUILD_DIR)/gputronic_sim --check
+
+$(BUILD_DIR)/gputronic_sim: src/gputronic_sim.c $(BUILD_DIR)/gputronic_law.o include/gputronic_law.h | $(BUILD_DIR)
+	$(HOSTCC) $(HOSTCFLAGS) -o $@ src/gputronic_sim.c $(BUILD_DIR)/gputronic_law.o -lm
+
 dyno: gold
 	./$(BUILD_DIR)/gputronic_gold dyno
 
@@ -119,6 +129,8 @@ help:
 	@echo "  make watch          - build and run the 30s Gold watch demo"
 	@echo "  make check          - Gold dyno + closed-loop gate"
 	@echo "  make host-check    - CPU-only law tests (no nvcc, no GPU)"
+	@echo "  make sim           - host plant, three cases (no nvcc, no GPU)"
+	@echo "  make sim-check     - primary tolerances and a smoke of the other two"
 	@echo "  make transfer       - cooperative GEMM plant (Gold frozen)"
 	@echo "  make transfer-check - transfer dyno + closed-loop gate"
 	@echo "  make transfer && ./build/gputronic_transfer mask"

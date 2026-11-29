@@ -1,0 +1,61 @@
+gputronic_sim eighteenth pass. seed=20261129 dt=1e-05 lag=0.048 s noise_corr=0.048 s noise_sd=0.01761 gain=1. CSV is one row per rate-window close.
+[OPEN] fixed n=82 scale=1.0 seed=20261129 noise_sd=0.01761 gain=1.000 z_raw_mean=1.0026 z_raw_sd=0.01327 samples=1748 (ceil-hold cites 0.01761 at n=82)
+[OPEN] fixed n=56 scale=1.0 seed=20261129 noise_sd=0.01761 gain=1.000 z_raw_mean=1.4641 z_raw_sd=0.01937 samples=1748 (ceil-hold cites 0.01761 at n=82)
+[RUN] primary-load seed=20261129 target=1.50 override=15 n_ff=56.15 sms_per_u=30.21 iclamp=6.2070 budget_sms=15.00 end_n=57 integral=-0.7201 checksum=6af6e44df8ed4157
+  window_ticks=801 dt=9.99999975e-06 whole in_band=56.6% z_mean=1.5046 z_sd=0.0832 z=[1.0000, 1.7057] moves=304 samples=75000
+  pre: in_band=99.9% last10=100.0% samples=15000 moves=7 z_mean=1.4917 z_sd=0.0230 z=[1.0000, 1.5577] overshoot=0.0577 n=48..55 med=55 end=55 distinct=2 rail=0.00% settle=0.008s
+  load: in_band=38.5% last10=80.0% samples=30000 moves=183 z_mean=1.5939 z_sd=0.0373 z=[1.4732, 1.7057] overshoot=0.2057 n=55..63 med=62 end=63 distinct=7 rail=0.00% settle=29.607s
+  return: in_band=52.9% last10=76.3% samples=30000 moves=114 z_mean=1.4217 z_sd=0.0270 z=[1.3398, 1.5640] overshoot=0.0640 n=56..63 med=57 end=57 distinct=6 rail=0.00% settle=29.861s
+  load step: first_z_change=18.74 ms half_change=58.79 ms
+  csv=docs/analysis/eighteenth-pass-2026-11-29-primary-load.csv
+[RUN] primary-ramp seed=20261129 target=1.50 override=15 n_ff=56.15 sms_per_u=30.21 iclamp=6.2070 budget_sms=15.00 end_n=53 integral=2.0411 checksum=c69be91e705ebcf6
+  window_ticks=801 dt=9.99999975e-06 whole in_band=49.5% z_mean=1.4890 z_sd=0.0942 z=[1.0000, 1.6780] moves=775 samples=140000
+  open: in_band=99.9% last10=99.9% samples=10000 moves=7 z_mean=1.4939 z_sd=0.0242 z=[1.0000, 1.5577] overshoot=0.0577 n=48..55 med=55 end=55 distinct=2 rail=0.00% settle=0.008s
+  up: in_band=41.6% last10=1.5% samples=60150 moves=382 z_mean=1.5183 z_sd=0.1039 z=[1.2284, 1.6780] overshoot=0.1780 n=50..61 med=53 end=61 distinct=12 rail=0.00% settle=none
+  down: in_band=44.4% last10=0.0% samples=59850 moves=350 z_mean=1.4474 z_sd=0.0793 z=[1.3023, 1.6588] overshoot=0.1588 n=48..61 med=57 end=49 distinct=13 rail=0.00% settle=none
+  close: in_band=77.2% last10=77.2% samples=10000 moves=36 z_mean=1.5572 z_sd=0.0283 z=[1.3769, 1.6241] overshoot=0.1241 n=49..53 med=52 end=53 distinct=3 rail=0.00% settle=none
+  up 0.800-0.824: n=3750 med_n=52 mean_rate=38486459 mean_per_sm=745327
+  up 1.000-1.024: n=3750 med_n=53 mean_rate=31807749 mean_per_sm=599870
+  up 1.175-1.199: n=3750 med_n=60 mean_rate=30617440 mean_per_sm=513311
+  up 1.200: n=150 med_n=60 mean_rate=30191594 mean_per_sm=500193
+  down 0.800-0.824: n=3600 med_n=49 mean_rate=36469655 mean_per_sm=745083
+  down 1.000-1.024: n=3750 med_n=58 mean_rate=34709954 mean_per_sm=600084
+  down 1.175-1.199: n=3750 med_n=61 mean_rate=30855587 mean_per_sm=509678
+  down 1.200: no samples
+  brackets: open med_n=55 per-hold end=55; close med_n=52 end=53
+  csv=docs/analysis/eighteenth-pass-2026-11-29-primary-ramp.csv
+[RUN] clamp-load seed=20261129 target=1.50 override=compiled n_ff=56.15 sms_per_u=30.21 iclamp=1.3573 budget_sms=3.28 end_n=56 integral=-0.6702 checksum=8cc69e6b27bdccd8
+  window_ticks=801 dt=9.99999975e-06 whole in_band=53.8% z_mean=1.5185 z_sd=0.0830 z=[1.0000, 1.7057] moves=329 samples=75000
+  pre: in_band=99.9% last10=100.0% samples=15000 moves=7 z_mean=1.4917 z_sd=0.0230 z=[1.0000, 1.5577] overshoot=0.0577 n=48..55 med=55 end=55 distinct=2 rail=0.00% settle=0.008s
+  load: in_band=9.2% last10=12.8% samples=30000 moves=217 z_mean=1.6121 z_sd=0.0268 z=[1.4732, 1.7057] overshoot=0.2057 n=55..62 med=61 end=61 distinct=6 rail=64.47% settle=none
+  return: in_band=75.4% last10=93.4% samples=30000 moves=105 z_mean=1.4383 z_sd=0.0258 z=[1.3715, 1.6146] overshoot=0.1146 n=56..61 med=57 end=56 distinct=4 rail=0.34% settle=28.828s
+  load step: first_z_change=18.74 ms half_change=58.79 ms
+  csv=docs/analysis/eighteenth-pass-2026-11-29-clamp-load.csv
+[RUN] clamp-ramp seed=20261129 target=1.50 override=compiled n_ff=56.15 sms_per_u=30.21 iclamp=1.3573 budget_sms=3.28 end_n=54 integral=1.3524 checksum=994a1baefaff10db
+  window_ticks=801 dt=9.99999975e-06 whole in_band=51.6% z_mean=1.4796 z_sd=0.0925 z=[1.0000, 1.6768] moves=694 samples=140000
+  open: in_band=99.9% last10=99.9% samples=10000 moves=7 z_mean=1.4939 z_sd=0.0242 z=[1.0000, 1.5577] overshoot=0.0577 n=48..55 med=55 end=55 distinct=2 rail=0.00% settle=0.008s
+  up: in_band=42.3% last10=2.0% samples=60150 moves=373 z_mean=1.5062 z_sd=0.1050 z=[1.2284, 1.6768] overshoot=0.1768 n=50..61 med=54 end=61 distinct=12 rail=32.43% settle=none
+  down: in_band=44.9% last10=0.0% samples=59850 moves=311 z_mean=1.4448 z_sd=0.0811 z=[1.2744, 1.6576] overshoot=0.1576 n=49..61 med=58 end=50 distinct=12 rail=10.64% settle=none
+  close: in_band=99.0% last10=99.0% samples=10000 moves=3 z_mean=1.5142 z_sd=0.0270 z=[1.3266, 1.5938] overshoot=0.0938 n=50..54 med=54 end=54 distinct=4 rail=4.27% settle=9.926s
+  up 0.800-0.824: n=3750 med_n=52 mean_rate=38486459 mean_per_sm=745327
+  up 1.000-1.024: n=3750 med_n=54 mean_rate=32399758 mean_per_sm=599973
+  up 1.175-1.199: n=3750 med_n=60 mean_rate=30635886 mean_per_sm=513293
+  up 1.200: n=150 med_n=61 mean_rate=30285388 mean_per_sm=499591
+  down 0.800-0.824: n=3600 med_n=50 mean_rate=37251400 mean_per_sm=744820
+  down 1.000-1.024: n=3750 med_n=58 mean_rate=34713850 mean_per_sm=600083
+  down 1.175-1.199: n=3750 med_n=61 mean_rate=30933219 mean_per_sm=509626
+  down 1.200: no samples
+  brackets: open med_n=55 per-hold end=55; close med_n=54 end=54
+  csv=docs/analysis/eighteenth-pass-2026-11-29-clamp-ramp.csv
+[RUN] z1-load seed=20261129 target=1.00 override=compiled n_ff=82.00 sms_per_u=61.86 iclamp=0.6628 budget_sms=3.28 end_n=82 integral=0.0000 checksum=a2a52dd0e442efd2
+  window_ticks=801 dt=9.99999975e-06 whole in_band=60.0% z_mean=1.0799 z_sd=0.0983 z=[0.9528, 1.2510] moves=0 samples=75000
+  pre: in_band=100.0% last10=100.0% samples=15000 moves=0 z_mean=1.0033 z_sd=0.0134 z=[0.9674, 1.0475] overshoot=0.0475 n=82..82 med=82 end=82 distinct=1 rail=0.00% settle=0.000s
+  load: in_band=0.2% last10=0.0% samples=30000 moves=0 z_mean=1.1985 z_sd=0.0190 z=[0.9906, 1.2510] overshoot=0.2510 n=82..82 med=82 end=82 distinct=1 rail=0.00% settle=none
+  return: in_band=99.8% last10=100.0% samples=30000 moves=0 z_mean=0.9997 z_sd=0.0167 z=[0.9528, 1.2054] overshoot=0.2054 n=82..82 med=82 end=82 distinct=1 rail=0.00% settle=0.072s
+  load step: first_z_change=18.74 ms half_change=58.79 ms
+  csv=docs/analysis/eighteenth-pass-2026-11-29-z1-load.csv
+[CHECK] load in_band=38.5% core 36-48 MET; within 10 points (26-58) MET
+[CHECK] load moves=183 core 467-621 MISS; within 30% (327-807) MISS
+[CHECK] load z_sd=0.0373 vs conf-a1 load-window 0.0372 (tol 0.03) MET
+[CHECK] comparison uses 1 ms z_hat samples and the law move counter. A miss is left as the result.
+sim complete

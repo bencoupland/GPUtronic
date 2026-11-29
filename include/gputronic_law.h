@@ -88,8 +88,21 @@ int gputronic_law_rate_tick(GPUtronicLawRate* r, float dt,
                             unsigned long long dpulse,
                             unsigned long long dpulse_t);
 
+/* Nineteenth pass replaces pi_tick. This pass wires only the current tick.
+ * The plant and the caller's SM clamp stay outside the hook. */
+typedef void (*GPUtronicLawPiFn)(GPUtronicLawPi* s, float dt);
+typedef struct {
+    GPUtronicLawPiFn pi_tick;
+} GPUtronicLawVtable;
+
 #ifdef __cplusplus
 }
 #endif
+
+static inline GPUtronicLawVtable gputronic_law_vtable_current(void) {
+    GPUtronicLawVtable v;
+    v.pi_tick = gputronic_law_pi_tick;
+    return v;
+}
 
 #endif

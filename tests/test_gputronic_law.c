@@ -167,6 +167,20 @@ static void test_rate_window(void) {
     expect_bits("ema hold", r.rate_ema, 0x47434fffu);
 }
 
+/* 0.003f + 0.005f sums to just under 8 ms. Two 0.004f ticks are the contrast
+ * in test_rate_window: those close. */
+static void test_rate_window_under_8ms(void) {
+    GPUtronicLawRate r;
+    memset(&r, 0, sizeof r);
+    r.win_s = 0.008;
+    int closed = gputronic_law_rate_tick(&r, 0.003f, 100, 0);
+    expect_int("under open", closed, 0);
+    closed = gputronic_law_rate_tick(&r, 0.005f, 100, 0);
+    expect_int("under still", closed, 0);
+    expect_bits("under ema", r.rate_ema, 0x00000000u);
+    expect_int("under pulses kept", (int)r.win_pulses, 200);
+}
+
 static void test_fit_table(void) {
     int probe_n[1] = {41};
     double rates[1] = {50.0}; /* rate_ref 100 -> Z = 2 at 41 SMs */
@@ -200,6 +214,7 @@ int main(void) {
     test_iclamp_scaled();
     test_kalman_moves_toward_measurement();
     test_rate_window();
+    test_rate_window_under_8ms();
     test_fit_table();
     if (g_fail) {
         fprintf(stderr, "host-check FAIL %d\n", g_fail);
