@@ -147,13 +147,20 @@ After the three gates, `nvidia-smi` reported 53 °C, 72.36 W, 98% GPU utilizatio
 - **Spelling.** Yes, outside `archive/`, `logs/`, and the historical quotations listed above.
 - **`GROK_BOT.md`.** Yes. The current-state section describes this tree. The landing SHA is the same token as in this note.
 - **Host check.** Yes. `make host-check` printed `host-check PASS` with `gcc`. The gold binary defines the six law symbols. The law's numbers were not changed.
-- **Directives branch.** `controller-fixes-2026-11` is the stamp commit on `main`, the commit after 7e8a957. `origin/controller-fixes` was not force-pushed.
+- **Directives branch.** `controller-fixes-2026-11` was cut at the stamp `4117e4f` (the commit after landing merge `7e8a957`) and fast-forwarded onto this note, so a new directive starts from `main`. `origin/controller-fixes` was not force-pushed.
 - **No regressions.** Yes. Unset `[CTRL]` is target 1.00, Kp 0.550, Ki 0.0800, Kd 0.0000, deadband 0.080, with no new-switch line. The three gates passed at commanded 1.5.
 - **Standing merge rule restored.** Yes. The approved landing is the one merge onto `main`. The stamp is an ordinary commit. No further merge to `main` is part of this pass.
 
 ## What comes next
 
-Do not start these here. They need their own directives.
+Do not start these here. They need their own directives. Start from `main`. The landing merge is `7e8a957`. The stamp that recorded it is `4117e4f`.
+
+Open these before writing the eighteenth directive or the simulator.
+
+- The quantitative spec is the Follow-on in `docs/directives/seventeenth-pass-2026-11-28.md`: noise SD about 0.018 to 0.035 near Z 1 and larger at Z 1.5, the 136 ms wave, the 48 ms lag, the 4.7 percent plant step, the 7.9 ms first change and the 24 to 32 ms half change, then in-band share, SM-move count, and settle time. No GPU. The gains stay at Kp 0.55 and Ki 0.08. The transfer check mean of 1.521 in this pass is not a reason to retune.
+- The measurements are in `docs/analysis/fifteenth-pass-2026-10-18.md`. Section 1 is the floor noise and the ceiling. Section 3 is the step inside `sms-desc-2` (calibration 46,699,180, opening base 578,669 per SM, closing base 602,128 per SM). Section 4 is the closed-loop 60 s ramp. Section 5 is the dead time on the loads. The 1.2 load and the 60 s ramp protocols are item 5 and item 4 of `docs/directives/fifteenth-pass-2026-10-18.md`: 15 s at 1.0, 30 s at 1.2, 30 s at 1.0, and the 60 s ramp through `loadfile`.
+- The traces are `/media/dad/1TB HDD/GPUtronic-logs/2026-10-18_fifteenth-pass/`. A clone without that disk still has them at `379a43e:logs/2026-10-18_fifteenth-pass/`, because history was not rewritten. `docs/LOGS.md` names the store.
+- Call `include/gputronic_law.h`. The oracle is `tests/test_gputronic_law.c` and `make host-check`. Do not paste the formulas into a second copy. Z, the sensor selector, and bumpless transfer are still in `control_thread`, so the plant model forms Z and then calls the law.
 
 The eighteenth pass is an offline simulator around the extracted law: the 8 ms window, the measured open-loop noise, the 136 ms wave on the 47 million plant, the 48 ms lag on the 49 million plant, the mid-session plant step, and the dead time from the fifteenth-pass loads. It drives the current law with the 1.2 load step and the 60 s ramp. No GPU.
 

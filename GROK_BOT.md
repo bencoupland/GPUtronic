@@ -11,7 +11,7 @@ Read this file at the start of every session on GPUtronic.
 - Never merge to `main` without an explicit go-ahead from Grok Bot or the owner (bencoupland). The seventeenth pass had that go-ahead for one landing. After that push, the rule is in force again.
 
 ## Current state (update when it changes)
-- `main` is the single source of truth. The seventeenth-pass landing is a `--no-ff` merge of `test-results/2026-11-29_seventeenth-pass` onto `origin/main` at `41a4598`. The landing SHA is 7e8a957.
+- `main` is the single source of truth. The seventeenth-pass landing is a `--no-ff` merge of `test-results/2026-11-29_seventeenth-pass` onto `origin/main` at `41a4598`. That merge is `7e8a957`. The stamp that wrote the SHA into these notes is `4117e4f`. Later note commits may sit on that stamp. The landing and the stamp stay those two SHAs.
 - The code on `main` is the fifteenth-pass tree (`379a43e`) plus the housekeeping on that results branch. At `379a43e`, `src/gputronic_gold.cu` is 3333 lines. The host law now lives in `src/gputronic_law.c`, and Gold calls it. Default target Z is 1.0. The gold, transfer, and episode check gates still command 1.5.
 - Compiled law defaults are unchanged: Kp 0.55, Ki 0.08, Kd 0, deadband 0.08, launch 82, floor 2, compiled clamp about 3.28 SMs. Ben unlocked those numbers for a later redesign. Do not change them until that pass's directive says to.
 - The sixteenth-pass measurement is written in `docs/directives/sixteenth-pass-2026-10-22.md`. It is deferred, not cancelled. The file stays as written. Commit `02bf0cd` is on `origin/controller-fixes` and has not been run.
