@@ -58,9 +58,9 @@ Parent of the first commit is `379a43e`.
 | `6f56504` | The five results titles spelled GPUtronic |
 | `0c1ef83` | Host law extract, `make host-check`, function frame, README |
 | `c3ac031` | `logs/` removed from the index, `logs/` ignored, `docs/LOGS.md` |
-| REPORT_COMMIT_PENDING | This note and the `GROK_BOT.md` rewrite |
+| 819b3ee | This note and the `GROK_BOT.md` rewrite |
 
-The landing merge is LANDING_SHA_PENDING. It is a `--no-ff` merge. Its first parent is `41a4598`. Its second parent is the results-branch tip. The lab checkout was local `main` at `b8b66e7`, 20 commits behind `origin/main`, so the landing fast-forwards that checkout to `41a4598` and then makes the merge. A stamp commit on `main` writes the merge SHA into this note, into `GROK_BOT.md`, and into the directives index. `controller-fixes-2026-11` is cut from that stamp. Replacing the remote name `controller-fixes` is a later decision. `origin/controller-fixes` is not force-pushed and is not deleted.
+The landing merge is 7e8a957. It is a `--no-ff` merge. Its first parent is `41a4598`. Its second parent is the results-branch tip. The lab checkout was local `main` at `b8b66e7`, 20 commits behind `origin/main`, so the landing fast-forwards that checkout to `41a4598` and then makes the merge. A stamp commit on `main` writes the merge SHA into this note, into `GROK_BOT.md`, and into the directives index. `controller-fixes-2026-11` is cut from that stamp. Replacing the remote name `controller-fixes` is a later decision. `origin/controller-fixes` is not force-pushed and is not deleted.
 
 ## Logs
 
@@ -142,12 +142,12 @@ After the three gates, `nvidia-smi` reported 53 °C, 72.36 W, 98% GPU utilizatio
 ## Success criteria
 
 - **Ordinal and sixteenth.** Yes. `docs/directives/sixteenth-pass-2026-10-22.md` matches `origin/controller-fixes`. It is superseded as the immediate next work. Its measurement items are deferred, not cancelled.
-- **`main` is the source of truth.** Yes once this note is on `main` at landing merge LANDING_SHA_PENDING. `379a43e` is an ancestor. The tenth- through fifteenth-pass notes and the four side-branch documents are on that commit. The update of `origin/main` is a regular push. No force-push.
+- **`main` is the source of truth.** Yes once this note is on `main` at landing merge 7e8a957. `379a43e` is an ancestor. The tenth- through fifteenth-pass notes and the four side-branch documents are on that commit. The update of `origin/main` is a regular push. No force-push.
 - **Logs.** Yes. `git ls-files logs` is empty, `.gitignore` lists `logs/`, the copy matches 2167 files and 2959455078 bytes, and `docs/LOGS.md` names the path. History was not rewritten.
 - **Spelling.** Yes, outside `archive/`, `logs/`, and the historical quotations listed above.
 - **`GROK_BOT.md`.** Yes. The current-state section describes this tree. The landing SHA is the same token as in this note.
 - **Host check.** Yes. `make host-check` printed `host-check PASS` with `gcc`. The gold binary defines the six law symbols. The law's numbers were not changed.
-- **Directives branch.** `controller-fixes-2026-11` is the stamp commit on `main`, the commit after LANDING_SHA_PENDING. `origin/controller-fixes` was not force-pushed.
+- **Directives branch.** `controller-fixes-2026-11` is the stamp commit on `main`, the commit after 7e8a957. `origin/controller-fixes` was not force-pushed.
 - **No regressions.** Yes. Unset `[CTRL]` is target 1.00, Kp 0.550, Ki 0.0800, Kd 0.0000, deadband 0.080, with no new-switch line. The three gates passed at commanded 1.5.
 - **Standing merge rule restored.** Yes. The approved landing is the one merge onto `main`. The stamp is an ordinary commit. No further merge to `main` is part of this pass.
 
