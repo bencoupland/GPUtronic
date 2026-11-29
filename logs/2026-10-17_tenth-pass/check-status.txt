@@ -1,3 +1,0 @@
-check-gold rc=0 temp=47C
-check-transfer rc=0 temp=51C
-check-episode rc=0 temp=52C
