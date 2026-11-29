@@ -169,3 +169,11 @@ The nineteenth pass is the redesign the law was unlocked for: hysteresis or a de
 After that holds, a sensor pass logs hardware-counter candidates beside `total_work_pulses`, and an actuator pass makes a shed SM yield and measures power, bandwidth, and a co-runner at a held Z.
 
 The sixteenth measurement is still the way to catch the 47 to 49 million plant step. Display blanking in item 2b of that file still needs Ben's written yes. Until then, display state stays read only.
+
+## Notes for the next directive
+
+Read `main`. The pointer commit is `f7806a1`. This section is the commit after that pointer. `origin/controller-fixes` at `29e0547` is the old source. The seventeenth directive file still names tip `fb3405f` and says `02bf0cd` was never pushed. This report is the correction. `test-results/2026-11-29_seventeenth-pass` at `819b3ee` does not contain the pointer or this section.
+
+The eighteenth pass models the law in `src/gputronic_law.c`. The plant forms Z, then calls the law. The current controller ticks every 10 µs and holds the rate between 8 ms windows. One decision per window is the nineteenth pass. The fifteenth closed-loop ramp and the 1.2 load used `GPUTRONIC_ICLAMP_SMS=15`. The compiled clamp is about 3.28 SMs. Those are two plants. The directive says which one the simulator is matching. The 47 to 49 million step has no named cause. The model may schedule that step. It does not invent a mechanism for it.
+
+The transfer check mean of 1.521 passed its gate. It is not a reason to change Kp or Ki. Display blanking still needs Ben's written yes. Dropping the old log blobs from history is a separate decision. A fresh clone still downloads them.
