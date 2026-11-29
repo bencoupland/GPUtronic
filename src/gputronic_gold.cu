@@ -27,6 +27,7 @@
  * ============================================================================= */
 
 #include "gputronic.h"
+#include "gputronic_law.h"
 
 #include <cuda_runtime.h>
 #include <mma.h>
@@ -38,6 +39,9 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+
+static_assert(GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC == GPUTRONIC_LAW_INTEGRAL_SMS_FRAC,
+              "integral fraction");
 
 /* ---- Device kernel: work, pulse counter, SM-count actuator [F-02, F-04, F-11] ---- */
 
@@ -924,31 +928,21 @@ void gputronic_config_gold(GPUtronicConfig* cfg) {
 }
 
 static void kalman_update(GPUtronicHandle* h, float z_meas, float dt) {
-    /* Constant-velocity model on [Z, dZ/dt] [F-08].
-     * P_pred is the explicit F P F^T + Q expansion. Do not replace with P[i]+=Q. */
-    float z_pred = h->z_hat + h->dzdt_hat * dt;
-    float dz_pred = h->dzdt_hat;
-
-    const float Q = 0.0008f;
-    const float R = 0.018f;
-
-    float p00 = h->P[0][0] + 2.0f * dt * h->P[0][1] + dt * dt * h->P[1][1] + Q;
-    float p01 = h->P[0][1] + dt * h->P[1][1];
-    float p10 = h->P[1][0] + dt * h->P[1][1];
-    float p11 = h->P[1][1] + Q;
-
-    float y = z_meas - z_pred;
-    float S = p00 + R;
-    float K0 = p00 / S;
-    float K1 = p10 / S;
-
-    h->z_hat = z_pred + K0 * y;
-    h->dzdt_hat = dz_pred + K1 * y;
-
-    h->P[0][0] = (1.0f - K0) * p00;
-    h->P[0][1] = (1.0f - K0) * p01;
-    h->P[1][0] = p10 - K1 * p00;
-    h->P[1][1] = p11 - K1 * p01;
+    /* [F-08] The arithmetic is gputronic_law_kalman_update. */
+    GPUtronicLawKalman k;
+    k.z_hat = h->z_hat;
+    k.dzdt_hat = h->dzdt_hat;
+    k.P[0][0] = h->P[0][0];
+    k.P[0][1] = h->P[0][1];
+    k.P[1][0] = h->P[1][0];
+    k.P[1][1] = h->P[1][1];
+    gputronic_law_kalman_update(&k, z_meas, dt);
+    h->z_hat = k.z_hat;
+    h->dzdt_hat = k.dzdt_hat;
+    h->P[0][0] = k.P[0][0];
+    h->P[0][1] = k.P[0][1];
+    h->P[1][0] = k.P[1][0];
+    h->P[1][1] = k.P[1][1];
 }
 
 /* Calibration table: rate vs SM count gives the starting count and local slope at target_z [F-09].
@@ -959,45 +953,19 @@ static void kalman_update(GPUtronicHandle* h, float z_meas, float dt) {
  * 1/n-shaped on gold/transfer, so a single half-width point mis-scales it. */
 static void gold_fit_table(GPUtronicHandle* h, const char* label, double rate_ref,
                            const double* rates, float* n_ff_out, float* spu_out) {
-    const int N = h->cfg.num_sm;
-    const float tz = h->cfg.target_z;
-    float zs[GOLD_MAX_PROBE + 1];
-    int ns[GOLD_MAX_PROBE + 1];
-    int m = 0;
-    ns[m] = N; zs[m] = 1.0f; m++;
-    for (int i = 0; i < h->n_probe; i++) {
-        if (rates[i] < 1.0) continue;
-        ns[m] = h->probe_n[i];
-        zs[m] = (float)(rate_ref / rates[i]);
-        printf("[CAL] %s table n=%3d rate=%.1f Z=%.3f\n", label, ns[m], rates[i], zs[m]);
-        m++;
-    }
-    float n_ff = (float)N, g = 0.0f;
-    int found = 0;
-    for (int i = 0; i + 1 < m; i++) {
-        float za = zs[i], zb = zs[i + 1];   /* ns[i] > ns[i+1] */
-        if ((tz >= za && tz <= zb) || (tz <= za && tz >= zb)) {
-            float span = zb - za;
-            float f = (fabsf(span) > 1e-6f) ? (tz - za) / span : 0.0f;
-            n_ff = (float)ns[i] + f * (float)(ns[i + 1] - ns[i]);
-            g = span / (float)(ns[i] - ns[i + 1]);
-            found = 1;
-            break;
-        }
-    }
-    if (!found) {
-        /* Target outside the measured range: pin to the nearest end and use
-         * the slope of the overall table. */
-        n_ff = (tz <= zs[0]) ? (float)N : (float)ns[m - 1];
-        g = (m > 1) ? (zs[m - 1] - zs[0]) / (float)(ns[0] - ns[m - 1]) : 0.0f;
-    }
-    if (g < 1e-3f) g = 1e-3f;            /* flat segment: cap gain at 1000 SM/u */
-    float spu = 1.0f / g;
-    if (spu > (float)N) spu = (float)N;
-    *n_ff_out = n_ff;
-    *spu_out = spu;
-    printf("[CAL] %s target Z=%.2f → n_ff=%.1f dZ/dn=%.4f sms_per_u=%.1f%s\n",
-           label, tz, n_ff, g, spu, found ? "" : " (target outside table)");
+    GPUtronicLawFit f;
+    f.num_sm = h->cfg.num_sm;
+    f.target_z = h->cfg.target_z;
+    f.n_probe = h->n_probe;
+    f.probe_n = h->probe_n;
+    f.rates = rates;
+    f.rate_ref = rate_ref;
+    f.label = label;
+    f.n_ff = 0.0f;
+    f.sms_per_u = 0.0f;
+    gputronic_law_fit_table(&f);
+    *n_ff_out = f.n_ff;
+    *spu_out = f.sms_per_u;
 }
 
 /* Both sensors [F-09, F-16]. The PI starts on the sensor that reaches the
@@ -1010,23 +978,14 @@ static void gold_fit_table(GPUtronicHandle* h, const char* label, double rate_re
  * run: Ki * clamp * sms_per_u = that many SMs. Unset keeps the scaled law,
  * or the fixed config value when integral_clamp > 0. */
 static int gold_iclamp_sms_env(float* sms_out) {
-    const char* ev = getenv("GPUTRONIC_ICLAMP_SMS");
-    if (!ev || !*ev) return 0;
-    float sms = (float)atof(ev);
-    if (sms <= 0.0f) return 0;
-    if (sms_out) *sms_out = sms;
-    return 1;
+    return gputronic_law_iclamp_sms_env(sms_out);
 }
 
 static void gold_set_iclamp(GPUtronicHandle* h) {
     float sms = 0.0f;
-    float denom = h->cfg.ki * h->sms_per_u;
-    if (gold_iclamp_sms_env(&sms)) {
-        h->iclamp = (denom > 1e-6f) ? sms / denom : 1.0f;
-        return;
-    }
-    if (h->cfg.integral_clamp > 0.0f) { h->iclamp = h->cfg.integral_clamp; return; }
-    h->iclamp = (denom > 1e-6f && h->cfg.num_sm > 0) ? GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC * (float)h->cfg.num_sm / denom : 1.0f;
+    int ov = gold_iclamp_sms_env(&sms);
+    h->iclamp = gputronic_law_iclamp(h->cfg.ki, h->sms_per_u, h->cfg.num_sm,
+                                     h->cfg.integral_clamp, ov, sms);
 }
 
 static void gold_build_table(GPUtronicHandle* h) {
@@ -1296,25 +1255,24 @@ static void* control_thread(void* arg) {
 
         /* Rate over the window, not one 10 µs tick [F-05]. Unset keeps 8 ms. */
         unsigned long long pulses_t = h->h_ctrl->tensor_work_pulses;
-        h->rate_win_pulses_t += pulses_t - h->prev_pulses_t;
+        unsigned long long dpulse_t = pulses_t - h->prev_pulses_t;
         h->prev_pulses_t = pulses_t;
-        h->rate_win_pulses += dpulse;
-        h->rate_win_dt += (double)dt;
-        if (h->rate_win_dt >= h->rate_win_s) {
-            float inst_rate = (float)((double)h->rate_win_pulses / h->rate_win_dt);
-            float inst_t = (float)((double)h->rate_win_pulses_t / h->rate_win_dt);
-            h->last_win_pulses = h->rate_win_pulses;
-            h->rate_win_pulses = 0;
-            h->rate_win_pulses_t = 0;
-            h->rate_win_dt = 0.0;
-            if (h->rate_ema <= 1.0f)
-                h->rate_ema = inst_rate;
-            else
-                h->rate_ema = 0.70f * h->rate_ema + 0.30f * inst_rate;
-            if (h->rate_ema_t <= 1.0f)
-                h->rate_ema_t = inst_t;
-            else
-                h->rate_ema_t = 0.70f * h->rate_ema_t + 0.30f * inst_t;
+        {
+            GPUtronicLawRate r;
+            r.win_pulses = h->rate_win_pulses;
+            r.win_pulses_t = h->rate_win_pulses_t;
+            r.win_dt = h->rate_win_dt;
+            r.win_s = h->rate_win_s;
+            r.rate_ema = h->rate_ema;
+            r.rate_ema_t = h->rate_ema_t;
+            r.last_win_pulses = h->last_win_pulses;
+            gputronic_law_rate_tick(&r, dt, dpulse, dpulse_t);
+            h->rate_win_pulses = r.win_pulses;
+            h->rate_win_pulses_t = r.win_pulses_t;
+            h->rate_win_dt = r.win_dt;
+            h->rate_ema = r.rate_ema;
+            h->rate_ema_t = r.rate_ema_t;
+            h->last_win_pulses = r.last_win_pulses;
         }
 
         /* ---- Calibration: reference rate, then table [F-06, F-09] ---- */
@@ -1460,36 +1418,47 @@ static void* control_thread(void* arg) {
             /*
              * Two-sided PI(D) around the starting count [F-10]:
              *   u = Kp*e + Ki*I - Kd*dZ/dt,  n = n_ff - u*sms_per_u.
-             * e > 0 (Z below target) drops SMs; e < 0 adds them back
-             * gradually. Inside the deadband the count is held and the
-             * integral frozen. Anti-windup: clamp I, and do not integrate
-             * further into a saturated actuator.
+             * The arithmetic is gputronic_law_pi_tick. Inside the deadband
+             * the count is held and the integral frozen. Anti-windup clamps
+             * I, and does not integrate further into a saturated actuator.
              */
-            error = h->cfg.target_z - z;
-            n_cmd = h->held_sms;
-            if (n_cmd < GPUTRONIC_SM_FLOOR || n_cmd > N) n_cmd = N;
-            float i_before = h->integral;
-            h->st_ticks++;
-            if (fabsf(error) < h->cfg.deadband) h->st_db_skip++;
-            if (fabsf(error) >= h->cfg.deadband) {
-                float u_p = h->cfg.kp * error - h->cfg.kd * h->dzdt_hat;
-                h->last_p_term = u_p;
-                float i_new = h->integral + error * dt;
-                if (i_new > h->iclamp) i_new = h->iclamp;
-                if (i_new < -h->iclamp) i_new = -h->iclamp;
-                float n_try = h->n_ff - (u_p + h->cfg.ki * i_new) * h->sms_per_u;
-                int saturated = (n_try < (float)GPUTRONIC_SM_FLOOR && error > 0.0f) ||
-                                (n_try > (float)N && error < 0.0f);
-                if (!saturated) h->integral = i_new;
-                float u = u_p + h->cfg.ki * h->integral;
-                float nf = h->n_ff - u * h->sms_per_u;
-                n_cmd = (int)floorf(nf + 0.5f);
+            {
+                GPUtronicLawPi s;
+                s.target_z = h->cfg.target_z;
+                s.kp = h->cfg.kp;
+                s.ki = h->cfg.ki;
+                s.kd = h->cfg.kd;
+                s.deadband = h->cfg.deadband;
+                s.n_ff = h->n_ff;
+                s.sms_per_u = h->sms_per_u;
+                s.integral = h->integral;
+                s.iclamp = h->iclamp;
+                s.dzdt_hat = h->dzdt_hat;
+                s.z = z;
+                s.held_sms = h->held_sms;
+                s.num_sm = N;
+                s.sm_floor = GPUTRONIC_SM_FLOOR;
+                s.last_p_term = h->last_p_term;
+                s.st_ticks = h->st_ticks;
+                s.st_db_skip = h->st_db_skip;
+                s.st_int_upd = h->st_int_upd;
+                s.st_rail = h->st_rail;
+                s.st_moves = h->st_moves;
+                s.st_p_only = h->st_p_only;
+                s.n_cmd = 0;
+                s.error = 0.0f;
+                gputronic_law_pi_tick(&s, dt);
+                error = s.error;
+                n_cmd = s.n_cmd;
+                h->integral = s.integral;
+                h->last_p_term = s.last_p_term;
+                h->st_ticks = s.st_ticks;
+                h->st_db_skip = s.st_db_skip;
+                h->st_int_upd = s.st_int_upd;
+                h->st_rail = s.st_rail;
+                h->st_moves = s.st_moves;
+                h->st_p_only = s.st_p_only;
             }
-            int i_changed = fabsf(h->integral - i_before) > 1e-6f;
-            if (i_changed) h->st_int_upd++;
-            if (h->iclamp > 0.0f && fabsf(h->integral) >= 0.999f * h->iclamp) h->st_rail++;
-            int nc = n_cmd < GPUTRONIC_SM_FLOOR ? GPUTRONIC_SM_FLOOR : (n_cmd > N ? N : n_cmd);
-            if (nc != h->held_sms) { h->st_moves++; if (!i_changed) h->st_p_only++; }
         }
         h->st_loop++;
 

@@ -1,0 +1,157 @@
+#include "gputronic_law.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+void gputronic_law_kalman_update(GPUtronicLawKalman* k, float z_meas, float dt) {
+    /* Constant-velocity model on [Z, dZ/dt].
+     * P_pred is the explicit F P F^T + Q expansion. Do not replace with P[i]+=Q. */
+    float z_pred = k->z_hat + k->dzdt_hat * dt;
+    float dz_pred = k->dzdt_hat;
+
+    const float Q = 0.0008f;
+    const float R = 0.018f;
+
+    float p00 = k->P[0][0] + 2.0f * dt * k->P[0][1] + dt * dt * k->P[1][1] + Q;
+    float p01 = k->P[0][1] + dt * k->P[1][1];
+    float p10 = k->P[1][0] + dt * k->P[1][1];
+    float p11 = k->P[1][1] + Q;
+
+    float y = z_meas - z_pred;
+    float S = p00 + R;
+    float K0 = p00 / S;
+    float K1 = p10 / S;
+
+    k->z_hat = z_pred + K0 * y;
+    k->dzdt_hat = dz_pred + K1 * y;
+
+    k->P[0][0] = (1.0f - K0) * p00;
+    k->P[0][1] = (1.0f - K0) * p01;
+    k->P[1][0] = p10 - K1 * p00;
+    k->P[1][1] = p11 - K1 * p01;
+}
+
+int gputronic_law_iclamp_sms_env(float* sms_out) {
+    const char* ev = getenv("GPUTRONIC_ICLAMP_SMS");
+    if (!ev || !*ev) return 0;
+    float sms = (float)atof(ev);
+    if (sms <= 0.0f) return 0;
+    if (sms_out) *sms_out = sms;
+    return 1;
+}
+
+float gputronic_law_iclamp(float ki, float sms_per_u, int num_sm,
+                           float integral_clamp, int sms_override_valid,
+                           float sms_override) {
+    float denom = ki * sms_per_u;
+    if (sms_override_valid)
+        return (denom > 1e-6f) ? sms_override / denom : 1.0f;
+    if (integral_clamp > 0.0f) return integral_clamp;
+    return (denom > 1e-6f && num_sm > 0)
+               ? GPUTRONIC_LAW_INTEGRAL_SMS_FRAC * (float)num_sm / denom
+               : 1.0f;
+}
+
+void gputronic_law_pi_tick(GPUtronicLawPi* s, float dt) {
+    float error = s->target_z - s->z;
+    int N = s->num_sm;
+    int floor_n = s->sm_floor;
+    int n_cmd = s->held_sms;
+    if (n_cmd < floor_n || n_cmd > N) n_cmd = N;
+    float i_before = s->integral;
+    s->st_ticks++;
+    if (fabsf(error) < s->deadband) s->st_db_skip++;
+    if (fabsf(error) >= s->deadband) {
+        float u_p = s->kp * error - s->kd * s->dzdt_hat;
+        s->last_p_term = u_p;
+        float i_new = s->integral + error * dt;
+        if (i_new > s->iclamp) i_new = s->iclamp;
+        if (i_new < -s->iclamp) i_new = -s->iclamp;
+        float n_try = s->n_ff - (u_p + s->ki * i_new) * s->sms_per_u;
+        int saturated = (n_try < (float)floor_n && error > 0.0f) ||
+                        (n_try > (float)N && error < 0.0f);
+        if (!saturated) s->integral = i_new;
+        float u = u_p + s->ki * s->integral;
+        float nf = s->n_ff - u * s->sms_per_u;
+        n_cmd = (int)floorf(nf + 0.5f);
+    }
+    int i_changed = fabsf(s->integral - i_before) > 1e-6f;
+    if (i_changed) s->st_int_upd++;
+    if (s->iclamp > 0.0f && fabsf(s->integral) >= 0.999f * s->iclamp) s->st_rail++;
+    int nc = n_cmd < floor_n ? floor_n : (n_cmd > N ? N : n_cmd);
+    if (nc != s->held_sms) {
+        s->st_moves++;
+        if (!i_changed) s->st_p_only++;
+    }
+    s->n_cmd = n_cmd;
+    s->error = error;
+}
+
+void gputronic_law_fit_table(GPUtronicLawFit* f) {
+    const int N = f->num_sm;
+    const float tz = f->target_z;
+    float zs[9];
+    int ns[9];
+    int m = 0;
+    ns[m] = N;
+    zs[m] = 1.0f;
+    m++;
+    for (int i = 0; i < f->n_probe && m < 9; i++) {
+        if (f->rates[i] < 1.0) continue;
+        ns[m] = f->probe_n[i];
+        zs[m] = (float)(f->rate_ref / f->rates[i]);
+        printf("[CAL] %s table n=%3d rate=%.1f Z=%.3f\n", f->label, ns[m], f->rates[i], zs[m]);
+        m++;
+    }
+    float n_ff = (float)N, g = 0.0f;
+    int found = 0;
+    for (int i = 0; i + 1 < m; i++) {
+        float za = zs[i], zb = zs[i + 1];
+        if ((tz >= za && tz <= zb) || (tz <= za && tz >= zb)) {
+            float span = zb - za;
+            float frac = (fabsf(span) > 1e-6f) ? (tz - za) / span : 0.0f;
+            n_ff = (float)ns[i] + frac * (float)(ns[i + 1] - ns[i]);
+            g = span / (float)(ns[i] - ns[i + 1]);
+            found = 1;
+            break;
+        }
+    }
+    if (!found) {
+        n_ff = (tz <= zs[0]) ? (float)N : (float)ns[m - 1];
+        g = (m > 1) ? (zs[m - 1] - zs[0]) / (float)(ns[0] - ns[m - 1]) : 0.0f;
+    }
+    if (g < 1e-3f) g = 1e-3f;
+    float spu = 1.0f / g;
+    if (spu > (float)N) spu = (float)N;
+    f->n_ff = n_ff;
+    f->sms_per_u = spu;
+    printf("[CAL] %s target Z=%.2f → n_ff=%.1f dZ/dn=%.4f sms_per_u=%.1f%s\n",
+           f->label, tz, n_ff, g, spu, found ? "" : " (target outside table)");
+}
+
+int gputronic_law_rate_tick(GPUtronicLawRate* r, float dt,
+                            unsigned long long dpulse,
+                            unsigned long long dpulse_t) {
+    r->win_pulses_t += dpulse_t;
+    r->win_pulses += dpulse;
+    r->win_dt += (double)dt;
+    if (r->win_dt >= r->win_s) {
+        float inst_rate = (float)((double)r->win_pulses / r->win_dt);
+        float inst_t = (float)((double)r->win_pulses_t / r->win_dt);
+        r->last_win_pulses = r->win_pulses;
+        r->win_pulses = 0;
+        r->win_pulses_t = 0;
+        r->win_dt = 0.0;
+        if (r->rate_ema <= 1.0f)
+            r->rate_ema = inst_rate;
+        else
+            r->rate_ema = 0.70f * r->rate_ema + 0.30f * inst_rate;
+        if (r->rate_ema_t <= 1.0f)
+            r->rate_ema_t = inst_t;
+        else
+            r->rate_ema_t = 0.70f * r->rate_ema_t + 0.30f * inst_t;
+        return 1;
+    }
+    return 0;
+}

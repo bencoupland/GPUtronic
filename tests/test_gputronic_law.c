@@ -1,0 +1,210 @@
+/* CPU checks for the extracted law. Expected bits were computed independently
+ * of this file (float32 round-to-nearest after each operation) and confirmed
+ * by compiling the same formulas with gcc -O2 and nvcc -O3. */
+#include "gputronic_law.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+#include <unistd.h>
+
+static int g_fail;
+
+static uint32_t bits(float x) {
+    uint32_t u;
+    memcpy(&u, &x, 4);
+    return u;
+}
+
+static void expect_int(const char* name, int got, int want) {
+    if (got != want) {
+        fprintf(stderr, "FAIL %s got %d want %d\n", name, got, want);
+        g_fail++;
+    }
+}
+
+static void expect_bits(const char* name, float got, uint32_t want) {
+    uint32_t u = bits(got);
+    if (u != want) {
+        fprintf(stderr, "FAIL %s got %08x (%g) want %08x\n", name, u, (double)got, want);
+        g_fail++;
+    }
+}
+
+static GPUtronicLawPi base_pi(void) {
+    GPUtronicLawPi s;
+    memset(&s, 0, sizeof s);
+    s.target_z = 1.5f;
+    s.kp = 0.55f;
+    s.ki = 0.08f;
+    s.kd = 0.0f;
+    s.deadband = 0.08f;
+    s.n_ff = 56.0f;
+    s.sms_per_u = 30.0f;
+    s.iclamp = 1.0f;
+    s.held_sms = 56;
+    s.num_sm = 82;
+    s.sm_floor = 2;
+    return s;
+}
+
+static void test_deadband_holds(void) {
+    GPUtronicLawPi s = base_pi();
+    s.z = 1.45f; /* error 0.05, inside 0.08 */
+    s.integral = 0.4f;
+    s.held_sms = 54;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_int("db n", s.n_cmd, 54);
+    expect_bits("db i", s.integral, bits(0.4f));
+    expect_int("db skip", (int)s.st_db_skip, 1);
+    expect_int("db ticks", (int)s.st_ticks, 1);
+    expect_int("db moves", (int)s.st_moves, 0);
+    expect_int("db iupd", (int)s.st_int_upd, 0);
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_int("db2 n", s.n_cmd, 54);
+    expect_bits("db2 i", s.integral, bits(0.4f));
+    expect_int("db2 skip", (int)s.st_db_skip, 2);
+}
+
+static void test_positive_error_drops(void) {
+    /* target 1.5, z 1.30, dt 1e-5, integral 0 -> n_cmd 53, integral 0x360637bf */
+    GPUtronicLawPi s = base_pi();
+    s.z = 1.30f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_int("drop n", s.n_cmd, 53);
+    expect_bits("drop i", s.integral, 0x360637bfu);
+    expect_int("drop err sign", s.error > 0.0f, 1);
+    expect_int("drop moves", (int)s.st_moves, 1);
+    expect_int("drop iupd", (int)s.st_int_upd, 1);
+    expect_int("drop rail", (int)s.st_rail, 0);
+}
+
+static void test_negative_error_raises(void) {
+    /* target 1.5, z 1.70, dt 1e-5, integral 0 -> n_cmd 59, integral 0xb60637bf */
+    GPUtronicLawPi s = base_pi();
+    s.z = 1.70f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_int("raise n", s.n_cmd, 59);
+    expect_bits("raise i", s.integral, 0xb60637bfu);
+    expect_int("raise err sign", s.error < 0.0f, 1);
+    expect_int("raise moves", (int)s.st_moves, 1);
+}
+
+static void test_integral_clamps(void) {
+    /* error 0.5, dt 1, integral 0.9, iclamp 1 -> integral 1, n_cmd 45 */
+    GPUtronicLawPi s = base_pi();
+    s.z = 1.0f;
+    s.integral = 0.9f;
+    gputronic_law_pi_tick(&s, 1.0f);
+    expect_int("clamp n", s.n_cmd, 45);
+    expect_bits("clamp i", s.integral, 0x3f800000u);
+    expect_int("clamp rail", (int)s.st_rail, 1);
+    expect_int("clamp iupd", (int)s.st_int_upd, 1);
+}
+
+static void test_anti_windup_holds_integral(void) {
+    /* Trial count below the floor while error is positive: integral stays. */
+    GPUtronicLawPi s = base_pi();
+    s.n_ff = 3.0f;
+    s.sms_per_u = 80.0f;
+    s.z = 1.0f; /* error 0.5 */
+    s.held_sms = 3;
+    gputronic_law_pi_tick(&s, 0.01f);
+    expect_int("sat n", s.n_cmd, -19);
+    expect_bits("sat i", s.integral, 0x00000000u);
+    expect_int("sat iupd", (int)s.st_int_upd, 0);
+    expect_int("sat p only", (int)s.st_p_only, 1);
+}
+
+static void test_iclamp_scaled(void) {
+    /* Ki 0.08, sms_per_u 30, 82 SMs, no override, config clamp 0.
+     * 0.04 * 82 / (0.08 * 30) = 1.3666668 (0x3faeeef0). */
+    float c = gputronic_law_iclamp(0.08f, 30.0f, 82, 0.0f, 0, 0.0f);
+    expect_bits("scaled", c, 0x3faeeef0u);
+    float fixed = gputronic_law_iclamp(0.08f, 30.0f, 82, 1.25f, 0, 0.0f);
+    expect_bits("config", fixed, bits(1.25f));
+    float over = gputronic_law_iclamp(0.08f, 30.0f, 82, 1.25f, 1, 15.0f);
+    /* 15 / (0.08*30) in float32 is one ulp above the 6.25 literal. */
+    expect_bits("override", over, 0x40c80001u);
+}
+
+static void test_kalman_moves_toward_measurement(void) {
+    GPUtronicLawKalman k;
+    memset(&k, 0, sizeof k);
+    k.z_hat = 1.0f;
+    k.P[0][0] = 1.0f;
+    k.P[1][1] = 1.0f;
+    gputronic_law_kalman_update(&k, 1.2f, 0.01f);
+    expect_bits("kz", k.z_hat, 0x3f9925d3u);
+    expect_bits("kdz", k.dzdt_hat, 0x3b00a406u);
+    if (!isfinite(k.z_hat) || !isfinite(k.dzdt_hat)) {
+        fprintf(stderr, "FAIL kalman not finite\n");
+        g_fail++;
+    }
+    if (!(k.z_hat > 1.0f && k.z_hat < 1.2f)) {
+        fprintf(stderr, "FAIL kalman did not move toward 1.2 (z=%g)\n", (double)k.z_hat);
+        g_fail++;
+    }
+}
+
+static void test_rate_window(void) {
+    GPUtronicLawRate r;
+    memset(&r, 0, sizeof r);
+    r.win_s = 0.008;
+    int closed = gputronic_law_rate_tick(&r, 0.004f, 100, 0);
+    expect_int("win open", closed, 0);
+    expect_bits("ema still", r.rate_ema, 0x00000000u);
+    closed = gputronic_law_rate_tick(&r, 0.004f, 300, 0);
+    expect_int("win close", closed, 1);
+    /* 400 pulses over two 0.004f ticks. The summed time is just over 0.008 s
+     * and the rate is 0x47434fff. The first closed window copies that rate. */
+    expect_bits("ema first", r.rate_ema, 0x47434fffu);
+    expect_int("last pulses", (int)r.last_win_pulses, 400);
+    closed = gputronic_law_rate_tick(&r, 0.01f, 500, 0);
+    expect_int("win2", closed, 1);
+    /* Next window is 50000. 0.70*previous + 0.30*50000 rounds back to the same bits. */
+    expect_bits("ema hold", r.rate_ema, 0x47434fffu);
+}
+
+static void test_fit_table(void) {
+    int probe_n[1] = {41};
+    double rates[1] = {50.0}; /* rate_ref 100 -> Z = 2 at 41 SMs */
+    GPUtronicLawFit f;
+    memset(&f, 0, sizeof f);
+    f.num_sm = 82;
+    f.target_z = 1.5f;
+    f.n_probe = 1;
+    f.probe_n = probe_n;
+    f.rates = rates;
+    f.rate_ref = 100.0;
+    f.label = "cuda";
+    fflush(stdout);
+    int saved = dup(1);
+    FILE* nul = freopen("/dev/null", "w", stdout);
+    (void)nul;
+    gputronic_law_fit_table(&f);
+    fflush(stdout);
+    dup2(saved, 1);
+    close(saved);
+    expect_bits("fit n", f.n_ff, 0x42760000u); /* 61.5 */
+    expect_bits("fit spu", f.sms_per_u, 0x42240000u); /* 41 */
+}
+
+int main(void) {
+    test_deadband_holds();
+    test_positive_error_drops();
+    test_negative_error_raises();
+    test_integral_clamps();
+    test_anti_windup_holds_integral();
+    test_iclamp_scaled();
+    test_kalman_moves_toward_measurement();
+    test_rate_window();
+    test_fit_table();
+    if (g_fail) {
+        fprintf(stderr, "host-check FAIL %d\n", g_fail);
+        return 1;
+    }
+    printf("host-check PASS\n");
+    return 0;
+}

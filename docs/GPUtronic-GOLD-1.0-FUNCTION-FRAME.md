@@ -130,7 +130,7 @@ rate_ema = 0.70 * rate_ema + 0.30 * r_win
 
 The first sample copies `r_win` straight into `rate_ema`. A rate over one 10 µs tick is not used. On this 5080 one kernel pass is about 300 µs, so a tick is shorter than the work.
 
-**Code.** `control_thread`. Fields `rate_win_dt`, `rate_win_pulses`, `rate_ema`.
+**Code.** `gputronic_law_rate_tick` in `src/gputronic_law.c`, called from `control_thread`. Fields `rate_win_dt`, `rate_win_pulses`, `rate_ema`.
 
 ### Reference rate [F-06]
 
@@ -186,7 +186,7 @@ Clamp to 0.3–10. The same form is used for the tensor counter. Before calibrat
 
 **Calculation.** Two states, Z and dZ/dt, constant-velocity prediction. Process noise Q = 0.0008 on both diagonal terms. Measurement noise R = 0.018. The measurement only changes every 8 ms, so dZ/dt spikes at the window edges. Kd is 0, so the controller does not use dZ/dt. The value is logged. See `docs/analysis/kalman-analysis.md`.
 
-**Code.** `kalman_update`.
+**Code.** `gputronic_law_kalman_update` in `src/gputronic_law.c`, called from `kalman_update`.
 
 ### Calibration table [F-09]
 
@@ -200,7 +200,7 @@ Clamp to 0.3–10. The same form is used for the tensor counter. Before calibrat
 
 **Calculation.** The steps are 3/4, 1/2, and 1/4 of the launch, then the command floor (2). Each step lasts `probe_ms`. The first third is settle. The rate is pulses over the last two-thirds, kept when that interval is longer than 0.02 s. Full width is the reference point, Z = 1. Each other point is `rate_ref / rate`. `gold_build_table` finds the two points around `target_z` and interpolates `n_ff`. `sms_per_u` is one over the slope dZ/dn on that segment, so a controller output of 1 means one unit of Z. If the slope is flatter than 0.001 per SM, it is treated as 0.001. `sms_per_u` is capped at the launch count. If the target is outside the table, `n_ff` pins to the nearest end. `reserve_sms` is then added to `n_ff` and capped at the launch count. That addition is not the OS reserve.
 
-**Code.** `control_thread` probe block, `gold_fit_table`, `gold_build_table`.
+**Code.** `control_thread` probe block, `gold_build_table`, and `gputronic_law_fit_table` in `src/gputronic_law.c` (called from `gold_fit_table`).
 
 ### Controller [F-10]
 
@@ -237,7 +237,7 @@ so the largest integral correction is 4% of the launch count, in SMs. On an 82-b
 
 `gputronic_set_open_loop_sms(h, n)` sets case 2, 3, or 4: `n > 0` holds that count, `0` holds the full launch, and a negative value returns to the PI.
 
-**Code.** `control_thread`. `gold_set_iclamp`. `gputronic_set_target`, `gputronic_set_gains`, `gputronic_set_kd`, `gputronic_set_deadband`, `gputronic_set_open_loop_sms`.
+**Code.** `gputronic_law_pi_tick` and `gputronic_law_iclamp` in `src/gputronic_law.c`, called from `control_thread` and `gold_set_iclamp`. `gputronic_set_target`, `gputronic_set_gains`, `gputronic_set_kd`, `gputronic_set_deadband`, `gputronic_set_open_loop_sms`. `make host-check` runs this law on the CPU. Z and the sensor selector stay in `control_thread`.
 
 ### Actuator [F-11]
 

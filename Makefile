@@ -8,7 +8,10 @@ COMMON_FLAGS = $(ARCH) $(OPTIMIZATION) -Iinclude -Xcompiler "-Wall -Wextra" -lin
 LIBS = -lm -lpthread
 BUILD_DIR = build
 
-.PHONY: all gold lib demo watch check dyno step run transfer transfer-check episode episode-check episode-proof show clean help
+HOSTCC ?= gcc
+HOSTCFLAGS = -Wall -Wextra -O2 -Iinclude
+
+.PHONY: all gold lib demo watch check dyno step run transfer transfer-check episode episode-check episode-proof show host-check clean help
 
 all: gold lib demo
 
@@ -19,20 +22,23 @@ $(BUILD_DIR):
 # ---- Gold reference binary (self-contained CLI) ----
 gold: $(BUILD_DIR)/gputronic_gold
 
-$(BUILD_DIR)/gputronic_gold: src/gputronic_gold.cu include/gputronic.h | $(BUILD_DIR)
+$(BUILD_DIR)/gputronic_law.o: src/gputronic_law.c include/gputronic_law.h | $(BUILD_DIR)
+	$(HOSTCC) $(HOSTCFLAGS) -c -o $@ src/gputronic_law.c
+
+$(BUILD_DIR)/gputronic_gold: src/gputronic_gold.cu include/gputronic.h include/gputronic_law.h $(BUILD_DIR)/gputronic_law.o | $(BUILD_DIR)
 	@echo "[GPUtronic] Building Gold 1.0.0..."
-	$(NVCC) $(COMMON_FLAGS) -o $@ src/gputronic_gold.cu $(LIBS)
+	$(NVCC) $(COMMON_FLAGS) -o $@ src/gputronic_gold.cu $(BUILD_DIR)/gputronic_law.o $(LIBS)
 	@echo "[GPUtronic] Built: $@"
 
 # ---- Static library (same translation unit exports the C API) ----
 lib: $(BUILD_DIR)/libgputronic_gold.a
 
-$(BUILD_DIR)/libgputronic_gold.a: src/gputronic_gold.cu include/gputronic.h | $(BUILD_DIR)
+$(BUILD_DIR)/libgputronic_gold.a: src/gputronic_gold.cu include/gputronic.h include/gputronic_law.h $(BUILD_DIR)/gputronic_law.o | $(BUILD_DIR)
 	@echo "[GPUtronic] Building libgputronic_gold.a..."
 	$(NVCC) $(COMMON_FLAGS) -c -o $(BUILD_DIR)/gputronic_gold.o src/gputronic_gold.cu
 	# Strip main for the library object: rebuild with -DGPUTRONIC_NO_MAIN
 	$(NVCC) $(COMMON_FLAGS) -DGPUTRONIC_NO_MAIN -c -o $(BUILD_DIR)/gputronic_gold_lib.o src/gputronic_gold.cu
-	ar rcs $@ $(BUILD_DIR)/gputronic_gold_lib.o
+	ar rcs $@ $(BUILD_DIR)/gputronic_gold_lib.o $(BUILD_DIR)/gputronic_law.o
 	@echo "[GPUtronic] Built: $@"
 
 # ---- Example demo linking the library ----
@@ -85,6 +91,11 @@ $(BUILD_DIR)/gputronic_show: src/gputronic_show.cu $(BUILD_DIR)/libgputronic_gol
 check: gold
 	./$(BUILD_DIR)/gputronic_gold check
 
+# CPU-only. Does not call nvcc and does not include a CUDA header.
+host-check: $(BUILD_DIR)/gputronic_law.o tests/test_gputronic_law.c include/gputronic_law.h
+	$(HOSTCC) $(HOSTCFLAGS) -o $(BUILD_DIR)/test_gputronic_law tests/test_gputronic_law.c $(BUILD_DIR)/gputronic_law.o -lm
+	./$(BUILD_DIR)/test_gputronic_law
+
 dyno: gold
 	./$(BUILD_DIR)/gputronic_gold dyno
 
@@ -107,6 +118,7 @@ help:
 	@echo "  make demo           - build watchable Gold closed-loop example"
 	@echo "  make watch          - build and run the 30s Gold watch demo"
 	@echo "  make check          - Gold dyno + closed-loop gate"
+	@echo "  make host-check    - CPU-only law tests (no nvcc, no GPU)"
 	@echo "  make transfer       - cooperative GEMM plant (Gold frozen)"
 	@echo "  make transfer-check - transfer dyno + closed-loop gate"
 	@echo "  make transfer && ./build/gputronic_transfer mask"
