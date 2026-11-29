@@ -1,4 +1,4 @@
-GPUTronic Episode Dyno Report
+GPUtronic Episode Dyno Report
 pulses=4 honour=once sleep_shots=1 host_wait=0
 R2=0.8550 slope=6410.408005 intercept=232777.3 window=1 plant=1 gold_act_500us=0 PASS=1
 flops_per_pulse=32768 tiles_per_pulse=32 pulses_per_episode=4 mean_episode_us=208.6 f09_period_ns=120407.7 launches=148705

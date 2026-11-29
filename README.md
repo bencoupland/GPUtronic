@@ -351,13 +351,13 @@ STOP leaves the loop. PAUSE skips the pulse. RESET clears that block's per-SM co
 
 **Purpose.** Turn the pulse total into the rate the controller uses.
 
-**Runs when.** Every control tick, about 10 µs. The rate itself updates when 8 ms have been accumulated.
+**Runs when.** Every control tick, about 10 µs. The rate itself updates when the window has been accumulated. The window is 8 ms unless a run sets `GPUTRONIC_RATE_WIN_US`.
 
 **Reads.** `total_work_pulses`. The time since the previous tick.
 
 **Writes.** `rate_ema`.
 
-**Calculation.** Sum the pulse deltas and the tick times. When the summed time reaches 8 ms:
+**Calculation.** Sum the pulse deltas and the tick times. When the summed time reaches the window (8 ms when `GPUTRONIC_RATE_WIN_US` is unset):
 
 ```
 r_win = (pulses in the window) / (time in the window)
@@ -366,7 +366,7 @@ rate_ema = 0.70 * rate_ema + 0.30 * r_win
 
 The first sample copies `r_win` straight into `rate_ema`. A rate over one 10 µs tick is not used. On this 5080 one kernel pass is about 300 µs, so a tick is shorter than the work.
 
-**Code.** `control_thread`. Fields `rate_win_dt`, `rate_win_pulses`, `rate_ema`.
+**Code.** `gputronic_law_rate_tick` in `src/gputronic_law.c`, called from `control_thread`. Fields `rate_win_dt`, `rate_win_pulses`, `rate_ema`.
 
 ### Reference rate [F-06]
 
@@ -422,7 +422,7 @@ Clamp to 0.3–10. The same form is used for the tensor counter. Before calibrat
 
 **Calculation.** Two states, Z and dZ/dt, constant-velocity prediction. Process noise Q = 0.0008 on both diagonal terms. Measurement noise R = 0.018. The measurement only changes every 8 ms, so dZ/dt spikes at the window edges. Kd is 0, so the controller does not use dZ/dt. The value is logged. See `docs/analysis/kalman-analysis.md`.
 
-**Code.** `kalman_update`.
+**Code.** `gputronic_law_kalman_update` in `src/gputronic_law.c`, called from `kalman_update`.
 
 ### Calibration table [F-09]
 
@@ -436,7 +436,7 @@ Clamp to 0.3–10. The same form is used for the tensor counter. Before calibrat
 
 **Calculation.** The steps are 3/4, 1/2, and 1/4 of the launch, then the command floor (2). Each step lasts `probe_ms`. The first third is settle. The rate is pulses over the last two-thirds, kept when that interval is longer than 0.02 s. Full width is the reference point, Z = 1. Each other point is `rate_ref / rate`. `gold_build_table` finds the two points around `target_z` and interpolates `n_ff`. `sms_per_u` is one over the slope dZ/dn on that segment, so a controller output of 1 means one unit of Z. If the slope is flatter than 0.001 per SM, it is treated as 0.001. `sms_per_u` is capped at the launch count. If the target is outside the table, `n_ff` pins to the nearest end. `reserve_sms` is then added to `n_ff` and capped at the launch count. That addition is not the OS reserve.
 
-**Code.** `control_thread` probe block, `gold_fit_table`, `gold_build_table`.
+**Code.** `control_thread` probe block, `gold_build_table`, and `gputronic_law_fit_table` in `src/gputronic_law.c` (called from `gold_fit_table`).
 
 ### Controller [F-10]
 
@@ -473,7 +473,7 @@ so the largest integral correction is 4% of the launch count, in SMs. On an 82-b
 
 `gputronic_set_open_loop_sms(h, n)` sets case 2, 3, or 4: `n > 0` holds that count, `0` holds the full launch, and a negative value returns to the PI.
 
-**Code.** `control_thread`. `gold_set_iclamp`. `gputronic_set_target`, `gputronic_set_gains`, `gputronic_set_kd`, `gputronic_set_deadband`, `gputronic_set_open_loop_sms`.
+**Code.** `gputronic_law_pi_tick` and `gputronic_law_iclamp` in `src/gputronic_law.c`, called from `control_thread` and `gold_set_iclamp`. `gputronic_set_target`, `gputronic_set_gains`, `gputronic_set_kd`, `gputronic_set_deadband`, `gputronic_set_open_loop_sms`. `make host-check` runs this law on the CPU. Z and the sensor selector stay in `control_thread`.
 
 ### Actuator [F-11]
 
@@ -563,14 +563,14 @@ Values in force when a run sets nothing. A test switch left unset is off, and th
 
 | Name | Value | Where |
 |---|---|---|
-| Target Z | 1.5 | `GPUTRONIC_GOLD_TARGET_Z` |
+| Target Z | 1.0 | `GPUTRONIC_GOLD_TARGET_Z`. Gold, transfer, and episode `check` command 1.5 |
 | Kp, Ki, Kd | 0.55, 0.08, 0 | `GPUTRONIC_GOLD_KP/KI/KD`. Setters `gputronic_set_gains`, `gputronic_set_kd` |
 | Deadband | 0.08 | `GPUTRONIC_GOLD_DEADBAND`, `gputronic_set_deadband`, env `GPUTRONIC_DEADBAND` |
 | Integral clamp | scaled: `Ki * clamp * sms_per_u = 0.04 * num_sm` | `integral_clamp` (> 0 = fixed override), `GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC`. Test only: `GPUTRONIC_ICLAMP_SMS` sets the budget in SMs for one run |
 | Z limits | 0.3 – 10 | `GPUTRONIC_GOLD_Z_FLOOR/CEILING` |
 | Calibration | warm-up 0.7 s, reference 0.7–1.8 s, then 4 × 300 ms | `control_thread`, `GPUTRONIC_GOLD_PROBE_MS` |
 | Control tick | 10 µs | `GPUTRONIC_DEFAULT_CONTROL_DT_US` |
-| Rate window | 8 ms, then 0.7 / 0.3 | `control_thread` |
+| Rate window | 8 ms, then 0.7 / 0.3 | `control_thread`. Test only: `GPUTRONIC_RATE_WIN_US` in microseconds. Unset keeps 8000. Floor 500, cap 100000 |
 | Threads per block | 64 | `GPUTRONIC_DEFAULT_THREADS_PER_BLOCK` |
 | SM floor | 2 | kernel and control thread. A quiet-idle sweep may still start at 4 |
 | OS reserve | 2 | launch count is the device SM count minus 2. `GPUTRONIC_OS_RESERVE` overrides it for one run. Those SMs get no block |
@@ -585,9 +585,13 @@ Values in force when a run sets nothing. A test switch left unset is off, and th
 | Cached control words | off | `GPUTRONIC_CTRL_CACHE=1`. Period `GPUTRONIC_CTRL_CACHE_US`, default 1 ms, floor 50 µs. The refresh includes `work_scale_milli` |
 | Quiet idle | off | `GPUTRONIC_IDLE_QUIET=1`. Idle blocks wait 1 ms between reads |
 | Idle block returns | off | `GPUTRONIC_IDLE_EXIT=1`. The host launches a replacement on its own stream |
+| Idle blocks still count | off | `GPUTRONIC_IDLE_WORK=1`. Blocks past `active_sms` run the same body and `atomicAdd` into `total_work_pulses`. Unset, those blocks do not. Setting this with idle-exit, relaunch, or quiet idle turns those three off |
 | Relaunch the grid | off | `GPUTRONIC_RELAUNCH=1`. Hold `GPUTRONIC_RELAUNCH_HOLD_US`, default 5 ms, floor 0.5 ms, cap 1 s. Setting this and idle-exit together turns both off |
 | Dependent peak body | off | `GPUTRONIC_PEAK_REPS` (max 256), `GPUTRONIC_PEAK_CHAINS` (max 16), `GPUTRONIC_THREADS` (32 to 1024). Selects a second kernel |
 | Independent peak body | off | `GPUTRONIC_PEAK_ACC` (4, 8, 16, or 32) and `GPUTRONIC_PEAK_ROUNDS` (default 32, cap 4096). When both peak bodies are set, this one runs |
+| Real-work load | off | `GPUTRONIC_WORK_LOAD=1`, and only with the independent body. `work_scale_milli` / 1000 multiplies the round count. Every batch still pulses. Without `GPUTRONIC_PEAK_ACC` the switch stays off |
+| Open-loop schedule | off | Test only: `GPUTRONIC_OPEN_SCHED` is a loadfile-format path (`t_ms scale`, optional third column `active_sms`). Unset keeps scale 1.0 and the launch count. A count at or above the launch means every block. Floor 2. Closed-loop loadfile ignores the third column |
+| Guest kernel | off | `GPUTRONIC_GUEST_BLOCKS` sets the block count. `GPUTRONIC_GUEST_AT_MS` (default 8000) is when `run` launches it. Its own mapped pulse word. It does not read `active_sms`. Each block records the SM id, the GPU time it entered, and the GPU time of its first published pulse. `GPUTRONIC_GUEST_STREAM_FIRST=1` creates the guest stream before Gold's streams. `GPUTRONIC_GUEST_PRIORITY=1` asks for the highest stream priority. `GPUTRONIC_GOLD_NONBLOCK=1` launches Gold's kernel on a non-blocking stream. All three stay off when unset. `guest` runs that kernel with the Gold kernel not launched |
 
 ## 5. Calls added and removed
 
@@ -621,7 +625,7 @@ The test switches in section 4 are arguments of the Gold launch. A normal start 
 
 These are inputs a check can set. A normal run leaves them alone.
 
-- `work_scale_milli`, appended last. The host writes it. 0 or 1000 means no load. With the cache switch off, the kernel reads it only while `GPUTRONIC_FLAG_LOAD` is set. With `GPUTRONIC_CTRL_CACHE=1`, the block leader reads it in the same refresh as the other command words. At S > 1000 a pulsing warp emits one pulse per S/1000 batches (`gold_load_pulse`, or `gold_load_from_scale` when the cache is on). On the independent-FMA body this scale skips pulses and still runs the arithmetic, so it is not a reduction of that work.
+- `work_scale_milli`, appended last. The host writes it. 0 or 1000 means no load. With the cache switch off, the kernel reads it only while `GPUTRONIC_FLAG_LOAD` is set. With `GPUTRONIC_CTRL_CACHE=1`, the block leader reads it in the same refresh as the other command words. At S > 1000 a pulsing warp emits one pulse per S/1000 batches (`gold_load_pulse`, or `gold_load_from_scale` when the cache is on). On the independent-FMA body this scale skips pulses and still runs the arithmetic, so it is not a reduction of that work. `GPUTRONIC_WORK_LOAD=1` is the other use of the same word: the round count changes with the scale, and every batch pulses. It stays off unless the run sets it.
 - `work_count`, a kernel argument, `num_sm * 32` device slots, NULL unless `GPUTRONIC_WORK_COUNTER=1` (`ratio` mode). Per-warp count of finished batches.
 - `GPUTRONIC_INTEGRAL_CLAMP` greater than 0 fixes the clamp for the process. Unset keeps the scaled law.
 - CLI modes `loadstep`, `bursts`, `loadfile`, `ratio`, `fullwidth`, and `noise`. See `gputronic_gold help` and `TEST_SUITE.md`.

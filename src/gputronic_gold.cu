@@ -27,6 +27,7 @@
  * ============================================================================= */
 
 #include "gputronic.h"
+#include "gputronic_law.h"
 
 #include <cuda_runtime.h>
 #include <mma.h>
@@ -38,6 +39,9 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+
+static_assert(GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC == GPUTRONIC_LAW_INTEGRAL_SMS_FRAC,
+              "integral fraction");
 
 /* ---- Device kernel: work, pulse counter, SM-count actuator [F-02, F-04, F-11] ---- */
 
@@ -93,7 +97,7 @@ __device__ void gold_work_peak(float* local, int sm, int reps, int chains) {
  * C loop of acc=acc*a+b can be closed over by ptxas. This is not called
  * from the unset kernel. */
 template<int ACC>
-__device__ void gold_work_indep(float* local, int sm, int rounds) {
+__device__ void gold_work_indep(float* local, int sm, int rounds, volatile float* keep) {
     float acc[ACC];
     float a = 1.0000001f + 0.0000001f * (float)(sm & 3);
     float b = 0.9999999f;
@@ -119,8 +123,8 @@ __device__ void gold_work_indep(float* local, int sm, int rounds) {
     for (int i = 1; i < ACC; i++) sum += acc[i];
     *local = sum;
     int slot = sm * 1024 + (int)threadIdx.x;
-    if ((unsigned)slot < 84u * 1024u)
-        gold_peak_keep[slot] = sum;
+    if (keep && (unsigned)slot < 84u * 1024u)
+        keep[slot] = sum;
 }
 
 /* Tensor-core sensor work [F-16]: one 16x16x16 FP16 -> FP32 wmma per step,
@@ -180,7 +184,16 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
  * is still read only while the load flag is set. The pulse batch stays at 1 ms.
  * Tensor-on blocks do not take this cache: a barrier there is not uniform.
  * GPUTRONIC_ICLAMP_SMS sets the integral clamp in SMs for one run. Unset
- * keeps the scaled law. GPUTRONIC_IDLE_EXIT=1 makes an idle block return.
+ * keeps the scaled law. GPUTRONIC_RATE_WIN_US sets the rate window in
+ * microseconds for one run. Unset keeps 8000 (8 ms). Floor 500, cap 100000.
+ * The 0.70/0.30 mix stays. GPUTRONIC_OPEN_SCHED is a host test, off by
+ * default. fullwidth and noise then read a loadfile-format schedule
+ * (t_ms scale, optional active_sms). Unset keeps scale 1.0 and the launch
+ * count. A count at or above the launch means every block. Closed-loop
+ * loadfile ignores the third column. GPUTRONIC_IDLE_WORK=1 is a test, off by default.
+ * Blocks past active_sms then run the same body and atomicAdd into
+ * total_work_pulses. Unset, those blocks do not. GPUTRONIC_IDLE_EXIT=1
+ * makes an idle block return.
  * The host launches fresh blocks when the count rises. GPUTRONIC_RELAUNCH=1
  * retires the grid and launches the commanded count, after a hold so a
  * one-tick flicker does not relaunch. GPUTRONIC_PEAK_REPS, GPUTRONIC_PEAK_CHAINS,
@@ -195,6 +208,80 @@ __device__ __forceinline__ unsigned long long gold_globaltimer_ns(void) {
     unsigned long long t;
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
     return t;
+}
+
+/* Test only. The guest kernel is a second grid in this process. It does not
+ * read active_sms and it does not add to total_work_pulses. One pulse here is
+ * one warp finishing one pass, the same quantum as the Gold kernel with the
+ * pulse batch on. The count is published once a millisecond. Off unless
+ * GPUTRONIC_GUEST_BLOCKS is set. keep is separate so the two grids do not
+ * store into the same sink.
+ * marks is 4 words per block, indexed by blockIdx: enter_ns, smid,
+ * first_pulse_ns, last_ns. enter_ns is the GPU timer when the block begins.
+ * first_pulse_ns is the timer of its first published pulse. */
+__device__ volatile float guest_keep[84 * 1024];
+
+template<int ACC>
+__global__ void gold_guest_kernel(unsigned long long* pulses, int* stop, int* live,
+                                  unsigned long long* marks,
+                                  int rounds, int skip0, int skip1) {
+    const int sm = (int)blockIdx.x;
+    const int tid = (int)threadIdx.x;
+    const int lane = tid & 31;
+    const int warps = (int)blockDim.x >> 5;
+    float local = 0.0f;
+    unsigned int unpublished = 0;
+    unsigned long long pulse_last = 0ULL;
+    __shared__ unsigned int s_warp_pulses[32];
+    __shared__ int s_flush;
+    __shared__ int s_stop;
+    int indep_rounds = rounds > 0 ? rounds : 1;
+    if (indep_rounds > 4096) indep_rounds = 4096;
+    if (tid == 0) {
+        unsigned int phys = 0;
+        asm volatile("mov.u32 %0, %%smid;" : "=r"(phys));
+        int skip = ((int)phys == skip0 || (int)phys == skip1);
+        s_stop = skip ? 1 : 0;
+        if (!skip && live) atomicAdd(live, 1);
+        if (!skip && marks && sm >= 0 && sm < 84) {
+            unsigned long long base = (unsigned long long)sm * 4ULL;
+            marks[base + 0] = gold_globaltimer_ns();
+            marks[base + 1] = (unsigned long long)phys;
+        }
+        __threadfence_system();
+    }
+    __syncthreads();
+    if (s_stop) return;
+    while (s_stop == 0) {
+        gold_work_indep<ACC>(&local, sm, indep_rounds, guest_keep);
+        if (local > 1.0e30f) local = 0.0f;
+        if (lane == 0) {
+            unpublished++;
+            s_warp_pulses[tid >> 5] = unpublished;
+        }
+        __syncthreads();
+        if (tid == 0) {
+            unsigned long long now = gold_globaltimer_ns();
+            s_flush = 0;
+            if (pulse_last == 0ULL || now - pulse_last >= GOLD_PULSE_LOCAL_NS) {
+                unsigned int sum = 0;
+                int wlim = warps < 32 ? warps : 32;
+                for (int w = 0; w < wlim; w++) sum += s_warp_pulses[w];
+                if (sum && pulses) atomicAdd(pulses, (unsigned long long)sum);
+                if (marks && sum && sm >= 0 && sm < 84) {
+                    unsigned long long base = (unsigned long long)sm * 4ULL;
+                    if (marks[base + 2] == 0ULL) marks[base + 2] = now;
+                    marks[base + 3] = now;
+                }
+                __threadfence_system();
+                pulse_last = now;
+                s_flush = 1;
+                if (stop && *stop) s_stop = 1;
+            }
+        }
+        __syncthreads();
+        if (s_flush && lane == 0) unpublished = 0;
+    }
 }
 
 /*
@@ -213,7 +300,18 @@ __device__ __forceinline__ unsigned long long gold_globaltimer_ns(void) {
  * S/1000 batches (credit counter), so measured work per pulse rises by S/1000 and
  * the pulse rate falls to 1000/S. A literal extra-FMA multiplier would not work:
  * the pass is about 288 us of mapped atomics and only ~1.6 us of arithmetic, so 20%
- * more arithmetic barely moves the rate. Default 1000/0 always pulses. */
+ * more arithmetic barely moves the rate. Default 1000/0 always pulses.
+ * That sentence is the unset kernel. GPUTRONIC_WORK_LOAD=1 is the other test,
+ * off unless the run sets it, and only with the independent-FMA body: the same
+ * scale changes the round count, and every batch still pulses. */
+__device__ __forceinline__ int gold_scaled_rounds(int base, unsigned int scale_milli) {
+    unsigned int sc = scale_milli ? scale_milli : 1000u;
+    int r = (int)(((unsigned long long)base * sc + 500ull) / 1000ull);
+    if (r < 1) r = 1;
+    if (r > 4096) r = 4096;
+    return r;
+}
+
 __device__ __forceinline__ int gold_load_pulse(unsigned int flags, GPUtronicControl* ctrl,
                                                unsigned int* credit) {
     /* work_scale_milli is only read while the host has set GPUTRONIC_FLAG_LOAD in
@@ -275,11 +373,13 @@ __global__ void gold_persistent_kernel(unsigned long long* sm_counters,
                                        unsigned long long ctrl_cache_ns,
                                        unsigned int* smid_out,
                                        int idle_exit,
+                                       int idle_work,
                                        unsigned int* slot_gen,
                                        int block_base,
                                        int peak_reps,
                                        int peak_chains,
-                                       int peak_rounds) {
+                                       int peak_rounds,
+                                       int work_load) {
     const int sm = blockIdx.x + block_base;
     const int tid = threadIdx.x;
     const int lane = tid & 31;
@@ -300,6 +400,7 @@ __global__ void gold_persistent_kernel(unsigned long long* sm_counters,
     __shared__ unsigned int s_flags;
     __shared__ int s_active;
     __shared__ unsigned int s_scale;
+    __shared__ unsigned int s_work_scale;
     __shared__ unsigned long long s_ctrl_last;
     if (sm >= num_sm) return;
     if (tid == 0) {
@@ -393,7 +494,10 @@ __global__ void gold_persistent_kernel(unsigned long long* sm_counters,
                        (pass_mask || sm_mask_lo || sm_mask_hi);
         int idle = selected ? !gold_sm_selected(s_phys, pass_mask, sm_mask_lo, sm_mask_hi)
                             : (sm >= active);
-        if (idle) {
+        /* GPUTRONIC_IDLE_WORK=1 is a test, off by default. An idle block then
+         * runs the same body below and the same atomicAdd into
+         * total_work_pulses. The SM command cannot turn that work off. */
+        if (idle && !idle_work) {
             if (idle_exit) {
                 /* The block ends. The SM is free for the desktop or a later
                  * launch. Off by default. GPUTRONIC_IDLE_EXIT=1. */
@@ -427,8 +531,26 @@ __global__ void gold_persistent_kernel(unsigned long long* sm_counters,
             continue;
         }
 
+        int rounds_now = indep_rounds;
+        unsigned long long ops_add = pass_ops;
         if constexpr (Peak != 0 && Acc > 0) {
-            gold_work_indep<Acc>(&local, sm, indep_rounds);
+            /* GPUTRONIC_WORK_LOAD=1. The cached scale is already uniform.
+             * Without the cache, one thread reads the mapped word and the
+             * block shares it. Tensor-on blocks do not take that barrier. */
+            if (work_load && (flags & GPUTRONIC_FLAG_LOAD)) {
+                unsigned int sc = 1000u;
+                if (use_cache) {
+                    sc = s_scale ? s_scale : 1000u;
+                } else if (blockDim.x == cuda_warps * 32) {
+                    if (tid == 0)
+                        s_work_scale = ctrl->work_scale_milli ? ctrl->work_scale_milli : 1000u;
+                    __syncthreads();
+                    sc = s_work_scale;
+                }
+                rounds_now = gold_scaled_rounds(indep_rounds, sc);
+                ops_add = (unsigned long long)Acc * (unsigned long long)rounds_now * 2ULL * 32ULL;
+            }
+            gold_work_indep<Acc>(&local, sm, rounds_now, gold_peak_keep);
         } else if constexpr (Peak != 0) {
             gold_work_peak(&local, sm, peak_r, peak_c);
         } else {
@@ -451,7 +573,7 @@ __global__ void gold_persistent_kernel(unsigned long long* sm_counters,
          * block is CUDA warps alone. That is the normal run: the tensor sensor
          * is off. The barrier lets the leader add both warps into one snapshot. */
         if (accum_on && !is_tensor_warp) {
-            if (lane == 0) atomicAdd(&s_ops[0], pass_ops);
+            if (lane == 0) atomicAdd(&s_ops[0], ops_add);
             const int cuda_only = (blockDim.x == cuda_warps * 32);
             if (cuda_only) __syncthreads();
             if (tid == 0) {
@@ -478,7 +600,11 @@ __global__ void gold_persistent_kernel(unsigned long long* sm_counters,
          * read, and only lane 0 takes it. On, lane 0 uses the shared scale. */
         int do_pulse = 0;
         if (lane == 0) {
-            if (use_cache)
+            /* Real-work load: every batch publishes. The scale already
+             * changed the round count above. Unset, this is the pulse skip. */
+            if (work_load)
+                do_pulse = 1;
+            else if (use_cache)
                 do_pulse = gold_load_from_scale(flags, s_scale, &load_credit);
             else
                 do_pulse = gold_load_pulse(flags, ctrl, &load_credit);
@@ -537,6 +663,7 @@ extern "C" void gold_launch_kernel(unsigned long long* sm_counters,
                                    unsigned long long ctrl_cache_ns,
                                    unsigned int* smid_out,
                                    int idle_exit,
+                                   int idle_work,
                                    unsigned int* slot_gen,
                                    int nblocks,
                                    int block_base,
@@ -545,6 +672,7 @@ extern "C" void gold_launch_kernel(unsigned long long* sm_counters,
                                    int peak_acc,
                                    int peak_rounds,
                                    int use_peak,
+                                   int work_load,
                                    cudaStream_t stream) {
     /* CUDA-core warps stay as configured; the tensor sensor adds one warp.
      * nblocks is this launch. num_sm is the logical ceiling (the OS-reserve
@@ -561,7 +689,7 @@ extern "C" void gold_launch_kernel(unsigned long long* sm_counters,
     gold_persistent_kernel<PEAK, ACC><<<nblocks, threads, 0, stream>>>( \
         sm_counters, d_ctrl, num_sm, cuda_warps, work_count, accum, accum_sm, accum_bin_ns, \
         idle_quiet, pass_mask, sm_mask_lo, sm_mask_hi, pulse_local, ctrl_cache, ctrl_cache_ns, \
-        smid_out, idle_exit, slot_gen, block_base, peak_reps, peak_chains, peak_rounds)
+        smid_out, idle_exit, idle_work, slot_gen, block_base, peak_reps, peak_chains, peak_rounds, work_load)
     if (!peak)
         GOLD_LAUNCH(0, 0);
     else if (acc == 4)
@@ -624,6 +752,7 @@ struct GPUtronicHandle {
     float integral;
     float rate_ema;
     float rate_ref; /* free-run rate for Z = rate_ref / rate */
+    double rate_win_s;   /* seconds; 0.008 unless GPUTRONIC_RATE_WIN_US is set */
     double rate_win_dt;
     unsigned long long rate_win_pulses;
     /* Loop telemetry (control thread writes; trace/stats read; diagnostic only). */
@@ -679,6 +808,7 @@ struct GPUtronicHandle {
     /* Test only. See gold_apply_test_env. Zero unless that run sets them. */
     int idle_quiet;
     int idle_exit;
+    int idle_work;
     int relaunch;
     long relaunch_hold_us;
     double launched_at_us;
@@ -701,8 +831,34 @@ struct GPUtronicHandle {
     int peak_acc;    /* 4/8/16/32 independent FMAs per thread per round; 0 = off */
     int peak_rounds; /* repeats of that independent block */
     int peak_live; /* 1 when a peak test switch is set, including reps=1 */
+    int work_load; /* GPUTRONIC_WORK_LOAD=1: scale changes FMA rounds, every batch pulses */
     unsigned int spawn_count;
     unsigned int relaunch_count;
+    /* Test only. GPUTRONIC_GUEST_BLOCKS. Zero unless that run sets it. */
+    int guest_blocks;
+    int guest_acc;
+    int guest_rounds;
+    int guest_skip0;
+    int guest_skip1;
+    unsigned long long* h_guest_pulses;
+    unsigned long long* d_guest_pulses;
+    int* h_guest_stop;
+    int* d_guest_stop;
+    int* h_guest_live;
+    int* d_guest_live;
+    cudaStream_t guest_stream;
+    int guest_stream_on;
+    int guest_launched;
+    unsigned long long guest_prev_pulses;
+    double guest_prev_us;
+    float guest_rate;
+    /* 4 mapped words per block: enter_ns, smid, first_pulse_ns, last_ns. */
+    unsigned long long* h_guest_mark;
+    unsigned long long* d_guest_mark;
+    double guest_run_t0_us;
+    double gold_stop_us;
+    double guest_enter_seen_us[84];
+    double guest_pulse_seen_us[84];
 };
 
 static volatile int g_signal_stop = 0;
@@ -772,31 +928,21 @@ void gputronic_config_gold(GPUtronicConfig* cfg) {
 }
 
 static void kalman_update(GPUtronicHandle* h, float z_meas, float dt) {
-    /* Constant-velocity model on [Z, dZ/dt] [F-08].
-     * P_pred is the explicit F P F^T + Q expansion. Do not replace with P[i]+=Q. */
-    float z_pred = h->z_hat + h->dzdt_hat * dt;
-    float dz_pred = h->dzdt_hat;
-
-    const float Q = 0.0008f;
-    const float R = 0.018f;
-
-    float p00 = h->P[0][0] + 2.0f * dt * h->P[0][1] + dt * dt * h->P[1][1] + Q;
-    float p01 = h->P[0][1] + dt * h->P[1][1];
-    float p10 = h->P[1][0] + dt * h->P[1][1];
-    float p11 = h->P[1][1] + Q;
-
-    float y = z_meas - z_pred;
-    float S = p00 + R;
-    float K0 = p00 / S;
-    float K1 = p10 / S;
-
-    h->z_hat = z_pred + K0 * y;
-    h->dzdt_hat = dz_pred + K1 * y;
-
-    h->P[0][0] = (1.0f - K0) * p00;
-    h->P[0][1] = (1.0f - K0) * p01;
-    h->P[1][0] = p10 - K1 * p00;
-    h->P[1][1] = p11 - K1 * p01;
+    /* [F-08] The arithmetic is gputronic_law_kalman_update. */
+    GPUtronicLawKalman k;
+    k.z_hat = h->z_hat;
+    k.dzdt_hat = h->dzdt_hat;
+    k.P[0][0] = h->P[0][0];
+    k.P[0][1] = h->P[0][1];
+    k.P[1][0] = h->P[1][0];
+    k.P[1][1] = h->P[1][1];
+    gputronic_law_kalman_update(&k, z_meas, dt);
+    h->z_hat = k.z_hat;
+    h->dzdt_hat = k.dzdt_hat;
+    h->P[0][0] = k.P[0][0];
+    h->P[0][1] = k.P[0][1];
+    h->P[1][0] = k.P[1][0];
+    h->P[1][1] = k.P[1][1];
 }
 
 /* Calibration table: rate vs SM count gives the starting count and local slope at target_z [F-09].
@@ -807,45 +953,19 @@ static void kalman_update(GPUtronicHandle* h, float z_meas, float dt) {
  * 1/n-shaped on gold/transfer, so a single half-width point mis-scales it. */
 static void gold_fit_table(GPUtronicHandle* h, const char* label, double rate_ref,
                            const double* rates, float* n_ff_out, float* spu_out) {
-    const int N = h->cfg.num_sm;
-    const float tz = h->cfg.target_z;
-    float zs[GOLD_MAX_PROBE + 1];
-    int ns[GOLD_MAX_PROBE + 1];
-    int m = 0;
-    ns[m] = N; zs[m] = 1.0f; m++;
-    for (int i = 0; i < h->n_probe; i++) {
-        if (rates[i] < 1.0) continue;
-        ns[m] = h->probe_n[i];
-        zs[m] = (float)(rate_ref / rates[i]);
-        printf("[CAL] %s table n=%3d rate=%.1f Z=%.3f\n", label, ns[m], rates[i], zs[m]);
-        m++;
-    }
-    float n_ff = (float)N, g = 0.0f;
-    int found = 0;
-    for (int i = 0; i + 1 < m; i++) {
-        float za = zs[i], zb = zs[i + 1];   /* ns[i] > ns[i+1] */
-        if ((tz >= za && tz <= zb) || (tz <= za && tz >= zb)) {
-            float span = zb - za;
-            float f = (fabsf(span) > 1e-6f) ? (tz - za) / span : 0.0f;
-            n_ff = (float)ns[i] + f * (float)(ns[i + 1] - ns[i]);
-            g = span / (float)(ns[i] - ns[i + 1]);
-            found = 1;
-            break;
-        }
-    }
-    if (!found) {
-        /* Target outside the measured range: pin to the nearest end and use
-         * the slope of the overall table. */
-        n_ff = (tz <= zs[0]) ? (float)N : (float)ns[m - 1];
-        g = (m > 1) ? (zs[m - 1] - zs[0]) / (float)(ns[0] - ns[m - 1]) : 0.0f;
-    }
-    if (g < 1e-3f) g = 1e-3f;            /* flat segment: cap gain at 1000 SM/u */
-    float spu = 1.0f / g;
-    if (spu > (float)N) spu = (float)N;
-    *n_ff_out = n_ff;
-    *spu_out = spu;
-    printf("[CAL] %s target Z=%.2f → n_ff=%.1f dZ/dn=%.4f sms_per_u=%.1f%s\n",
-           label, tz, n_ff, g, spu, found ? "" : " (target outside table)");
+    GPUtronicLawFit f;
+    f.num_sm = h->cfg.num_sm;
+    f.target_z = h->cfg.target_z;
+    f.n_probe = h->n_probe;
+    f.probe_n = h->probe_n;
+    f.rates = rates;
+    f.rate_ref = rate_ref;
+    f.label = label;
+    f.n_ff = 0.0f;
+    f.sms_per_u = 0.0f;
+    gputronic_law_fit_table(&f);
+    *n_ff_out = f.n_ff;
+    *spu_out = f.sms_per_u;
 }
 
 /* Both sensors [F-09, F-16]. The PI starts on the sensor that reaches the
@@ -858,23 +978,14 @@ static void gold_fit_table(GPUtronicHandle* h, const char* label, double rate_re
  * run: Ki * clamp * sms_per_u = that many SMs. Unset keeps the scaled law,
  * or the fixed config value when integral_clamp > 0. */
 static int gold_iclamp_sms_env(float* sms_out) {
-    const char* ev = getenv("GPUTRONIC_ICLAMP_SMS");
-    if (!ev || !*ev) return 0;
-    float sms = (float)atof(ev);
-    if (sms <= 0.0f) return 0;
-    if (sms_out) *sms_out = sms;
-    return 1;
+    return gputronic_law_iclamp_sms_env(sms_out);
 }
 
 static void gold_set_iclamp(GPUtronicHandle* h) {
     float sms = 0.0f;
-    float denom = h->cfg.ki * h->sms_per_u;
-    if (gold_iclamp_sms_env(&sms)) {
-        h->iclamp = (denom > 1e-6f) ? sms / denom : 1.0f;
-        return;
-    }
-    if (h->cfg.integral_clamp > 0.0f) { h->iclamp = h->cfg.integral_clamp; return; }
-    h->iclamp = (denom > 1e-6f && h->cfg.num_sm > 0) ? GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC * (float)h->cfg.num_sm / denom : 1.0f;
+    int ov = gold_iclamp_sms_env(&sms);
+    h->iclamp = gputronic_law_iclamp(h->cfg.ki, h->sms_per_u, h->cfg.num_sm,
+                                     h->cfg.integral_clamp, ov, sms);
 }
 
 static void gold_build_table(GPUtronicHandle* h) {
@@ -909,12 +1020,13 @@ static void gold_launch_this(GPUtronicHandle* h, int nblocks, int block_base, cu
                        h->d_accum, h->accum_sm, h->accum_bin_ns, h->idle_quiet,
                        h->select_pass_mask, h->select_sm_lo, h->select_sm_hi,
                        h->pulse_local, h->ctrl_cache, h->ctrl_cache_ns, h->d_smid,
-                       h->idle_exit, h->d_slot, nblocks, block_base,
+                       h->idle_exit, h->idle_work, h->d_slot, nblocks, block_base,
                        h->peak_reps > 0 ? h->peak_reps : 1,
                        h->peak_chains > 0 ? h->peak_chains : 1,
                        h->peak_acc,
                        h->peak_rounds > 0 ? h->peak_rounds : 1,
                        h->peak_live,
+                       h->work_load,
                        stream);
 }
 
@@ -1141,27 +1253,26 @@ static void* control_thread(void* arg) {
         unsigned long long dpulse = pulses - h->prev_pulses;
         h->prev_pulses = pulses;
 
-        /* Rate over an ~8 ms window, not one 10 µs tick [F-05]. */
+        /* Rate over the window, not one 10 µs tick [F-05]. Unset keeps 8 ms. */
         unsigned long long pulses_t = h->h_ctrl->tensor_work_pulses;
-        h->rate_win_pulses_t += pulses_t - h->prev_pulses_t;
+        unsigned long long dpulse_t = pulses_t - h->prev_pulses_t;
         h->prev_pulses_t = pulses_t;
-        h->rate_win_pulses += dpulse;
-        h->rate_win_dt += (double)dt;
-        if (h->rate_win_dt >= 0.008) {
-            float inst_rate = (float)((double)h->rate_win_pulses / h->rate_win_dt);
-            float inst_t = (float)((double)h->rate_win_pulses_t / h->rate_win_dt);
-            h->last_win_pulses = h->rate_win_pulses;
-            h->rate_win_pulses = 0;
-            h->rate_win_pulses_t = 0;
-            h->rate_win_dt = 0.0;
-            if (h->rate_ema <= 1.0f)
-                h->rate_ema = inst_rate;
-            else
-                h->rate_ema = 0.70f * h->rate_ema + 0.30f * inst_rate;
-            if (h->rate_ema_t <= 1.0f)
-                h->rate_ema_t = inst_t;
-            else
-                h->rate_ema_t = 0.70f * h->rate_ema_t + 0.30f * inst_t;
+        {
+            GPUtronicLawRate r;
+            r.win_pulses = h->rate_win_pulses;
+            r.win_pulses_t = h->rate_win_pulses_t;
+            r.win_dt = h->rate_win_dt;
+            r.win_s = h->rate_win_s;
+            r.rate_ema = h->rate_ema;
+            r.rate_ema_t = h->rate_ema_t;
+            r.last_win_pulses = h->last_win_pulses;
+            gputronic_law_rate_tick(&r, dt, dpulse, dpulse_t);
+            h->rate_win_pulses = r.win_pulses;
+            h->rate_win_pulses_t = r.win_pulses_t;
+            h->rate_win_dt = r.win_dt;
+            h->rate_ema = r.rate_ema;
+            h->rate_ema_t = r.rate_ema_t;
+            h->last_win_pulses = r.last_win_pulses;
         }
 
         /* ---- Calibration: reference rate, then table [F-06, F-09] ---- */
@@ -1307,36 +1418,47 @@ static void* control_thread(void* arg) {
             /*
              * Two-sided PI(D) around the starting count [F-10]:
              *   u = Kp*e + Ki*I - Kd*dZ/dt,  n = n_ff - u*sms_per_u.
-             * e > 0 (Z below target) drops SMs; e < 0 adds them back
-             * gradually. Inside the deadband the count is held and the
-             * integral frozen. Anti-windup: clamp I, and do not integrate
-             * further into a saturated actuator.
+             * The arithmetic is gputronic_law_pi_tick. Inside the deadband
+             * the count is held and the integral frozen. Anti-windup clamps
+             * I, and does not integrate further into a saturated actuator.
              */
-            error = h->cfg.target_z - z;
-            n_cmd = h->held_sms;
-            if (n_cmd < GPUTRONIC_SM_FLOOR || n_cmd > N) n_cmd = N;
-            float i_before = h->integral;
-            h->st_ticks++;
-            if (fabsf(error) < h->cfg.deadband) h->st_db_skip++;
-            if (fabsf(error) >= h->cfg.deadband) {
-                float u_p = h->cfg.kp * error - h->cfg.kd * h->dzdt_hat;
-                h->last_p_term = u_p;
-                float i_new = h->integral + error * dt;
-                if (i_new > h->iclamp) i_new = h->iclamp;
-                if (i_new < -h->iclamp) i_new = -h->iclamp;
-                float n_try = h->n_ff - (u_p + h->cfg.ki * i_new) * h->sms_per_u;
-                int saturated = (n_try < (float)GPUTRONIC_SM_FLOOR && error > 0.0f) ||
-                                (n_try > (float)N && error < 0.0f);
-                if (!saturated) h->integral = i_new;
-                float u = u_p + h->cfg.ki * h->integral;
-                float nf = h->n_ff - u * h->sms_per_u;
-                n_cmd = (int)floorf(nf + 0.5f);
+            {
+                GPUtronicLawPi s;
+                s.target_z = h->cfg.target_z;
+                s.kp = h->cfg.kp;
+                s.ki = h->cfg.ki;
+                s.kd = h->cfg.kd;
+                s.deadband = h->cfg.deadband;
+                s.n_ff = h->n_ff;
+                s.sms_per_u = h->sms_per_u;
+                s.integral = h->integral;
+                s.iclamp = h->iclamp;
+                s.dzdt_hat = h->dzdt_hat;
+                s.z = z;
+                s.held_sms = h->held_sms;
+                s.num_sm = N;
+                s.sm_floor = GPUTRONIC_SM_FLOOR;
+                s.last_p_term = h->last_p_term;
+                s.st_ticks = h->st_ticks;
+                s.st_db_skip = h->st_db_skip;
+                s.st_int_upd = h->st_int_upd;
+                s.st_rail = h->st_rail;
+                s.st_moves = h->st_moves;
+                s.st_p_only = h->st_p_only;
+                s.n_cmd = 0;
+                s.error = 0.0f;
+                gputronic_law_pi_tick(&s, dt);
+                error = s.error;
+                n_cmd = s.n_cmd;
+                h->integral = s.integral;
+                h->last_p_term = s.last_p_term;
+                h->st_ticks = s.st_ticks;
+                h->st_db_skip = s.st_db_skip;
+                h->st_int_upd = s.st_int_upd;
+                h->st_rail = s.st_rail;
+                h->st_moves = s.st_moves;
+                h->st_p_only = s.st_p_only;
             }
-            int i_changed = fabsf(h->integral - i_before) > 1e-6f;
-            if (i_changed) h->st_int_upd++;
-            if (h->iclamp > 0.0f && fabsf(h->integral) >= 0.999f * h->iclamp) h->st_rail++;
-            int nc = n_cmd < GPUTRONIC_SM_FLOOR ? GPUTRONIC_SM_FLOOR : (n_cmd > N ? N : n_cmd);
-            if (nc != h->held_sms) { h->st_moves++; if (!i_changed) h->st_p_only++; }
         }
         h->st_loop++;
 
@@ -1475,6 +1597,7 @@ GPUtronicHandle* gputronic_create(const GPUtronicConfig* cfg_in) {
     /* Map the shared control block and query the SM count. No copy-based fallback [F-01]. */
     GPUtronicHandle* h = (GPUtronicHandle*)calloc(1, sizeof(GPUtronicHandle));
     if (!h) return NULL;
+    h->rate_win_s = 0.008;
 
     if (cfg_in)
         h->cfg = *cfg_in;
@@ -1727,6 +1850,20 @@ int gputronic_start(GPUtronicHandle* h) {
                 h->relaunch = 0;
             }
         }
+        h->idle_work = 0;
+        {
+            const char* iw = getenv("GPUTRONIC_IDLE_WORK");
+            if (iw && strcmp(iw, "1") == 0) h->idle_work = 1;
+        }
+        if (h->idle_work) {
+            printf("[IDLE] work on: blocks above active_sms do the work and add to total_work_pulses\n");
+            if (h->idle_exit || h->relaunch || h->idle_quiet) {
+                printf("[IDLE] IDLE_WORK is set; exit, relaunch, and quiet are off for this run\n");
+                h->idle_exit = 0;
+                h->relaunch = 0;
+                h->idle_quiet = 0;
+            }
+        }
         if (h->relaunch) {
             long hold = 5000;
             const char* hs = getenv("GPUTRONIC_RELAUNCH_HOLD_US");
@@ -1757,6 +1894,7 @@ int gputronic_start(GPUtronicHandle* h) {
         h->peak_acc = 0;
         h->peak_rounds = 32;
         h->peak_live = 0;
+        h->work_load = 0;
         {
             const char* pr = getenv("GPUTRONIC_PEAK_REPS");
             const char* pc = getenv("GPUTRONIC_PEAK_CHAINS");
@@ -1791,6 +1929,17 @@ int gputronic_start(GPUtronicHandle* h) {
         else if (h->peak_live || h->cfg.threads_per_block != GPUTRONIC_DEFAULT_THREADS_PER_BLOCK)
             printf("[PEAK] reps=%d chains=%d threads=%d\n",
                    h->peak_reps, h->peak_chains, h->cfg.threads_per_block);
+        {
+            const char* wl = getenv("GPUTRONIC_WORK_LOAD");
+            if (wl && strcmp(wl, "1") == 0) {
+                if (h->peak_acc > 0) {
+                    h->work_load = 1;
+                    printf("[WORK] real-work load: scale sets independent-FMA rounds, every batch pulses\n");
+                } else {
+                    printf("[WORK] GPUTRONIC_WORK_LOAD needs PEAK_ACC; switch is off for this run\n");
+                }
+            }
+        }
         if (h->idle_exit || h->relaunch) {
             if (cudaStreamCreateWithFlags(&h->side_stream, cudaStreamNonBlocking) == cudaSuccess)
                 h->side_on = 1;
@@ -1831,6 +1980,21 @@ int gputronic_start(GPUtronicHandle* h) {
             h->ctrl_cache_ns = (unsigned long long)v * 1000ULL;
             printf("[CTRL] cached control words, including work_scale_milli: leader reads once per %ld us\n", v);
         }
+        /* Test only. Unset, the persistent kernel stays on the default stream,
+         * as in the tenth-pass binary. GPUTRONIC_GOLD_NONBLOCK=1 launches it
+         * on a non-blocking stream so a second kernel is not queued behind a
+         * grid that does not return. */
+        if (!h->kstream_on) {
+            const char* nb = getenv("GPUTRONIC_GOLD_NONBLOCK");
+            if (nb && strcmp(nb, "1") == 0) {
+                if (cudaStreamCreateWithFlags(&h->kstream, cudaStreamNonBlocking) == cudaSuccess) {
+                    h->kstream_on = 1;
+                    printf("[GPU] persistent kernel on a non-blocking stream\n");
+                } else {
+                    printf("[GPU] non-blocking launch stream failed; using the default stream\n");
+                }
+            }
+        }
         cudaStream_t launch_stream = h->kstream_on ? h->kstream : 0;
         gold_launch_this(h, h->cfg.num_sm, 0, launch_stream);
         h->launched_n = h->cfg.num_sm;
@@ -1854,6 +2018,19 @@ int gputronic_start(GPUtronicHandle* h) {
         }
     }
 
+    /* Test only. Unset keeps the 8 ms literal. A set value is clamped. */
+    h->rate_win_s = 0.008;
+    {
+        const char* rw = getenv("GPUTRONIC_RATE_WIN_US");
+        if (rw && *rw) {
+            long v = atol(rw);
+            if (v < 500) v = 500;
+            if (v > 100000) v = 100000;
+            h->rate_win_s = (double)v * 1e-6;
+            printf("[RATE] window %ld us (unset keeps 8000)\n", v);
+        }
+    }
+
     if (pthread_create(&h->thr, NULL, control_thread, h) != 0) {
         fprintf(stderr, "[GPUtronic] pthread_create failed\n");
         h->h_ctrl->control_flags |= GPUTRONIC_FLAG_STOP;
@@ -1865,11 +2042,15 @@ int gputronic_start(GPUtronicHandle* h) {
     return 0;
 }
 
+static void gold_guest_halt(GPUtronicHandle* h);
+
 void gputronic_stop(GPUtronicHandle* h) {
     if (!h || !h->started) return;
     h->running = 0;
     g_signal_stop = 1;
+    h->gold_stop_us = now_us();
     if (h->h_ctrl) h->h_ctrl->control_flags |= GPUTRONIC_FLAG_STOP;
+    gold_guest_halt(h);
     pthread_join(h->thr, NULL);
     cudaDeviceSynchronize();
     if (h->idle_exit || h->relaunch) {
@@ -1924,6 +2105,11 @@ void gputronic_destroy(GPUtronicHandle* h) {
     if (h->started) gputronic_stop(h);
     if (h->smid_boot) free(h->smid_boot);
     for (int i = 0; i < h->n_waves && i < 64; i++) cudaStreamDestroy(h->wave_stream[i]);
+    if (h->guest_stream_on) cudaStreamDestroy(h->guest_stream);
+    if (h->h_guest_pulses) cudaFreeHost(h->h_guest_pulses);
+    if (h->h_guest_stop) cudaFreeHost(h->h_guest_stop);
+    if (h->h_guest_live) cudaFreeHost(h->h_guest_live);
+    if (h->h_guest_mark) cudaFreeHost(h->h_guest_mark);
     if (h->side_on) cudaStreamDestroy(h->side_stream);
     if (h->kstream_on) cudaStreamDestroy(h->kstream);
     if (h->h_slot) cudaFreeHost(h->h_slot);
@@ -2022,21 +2208,247 @@ int gputronic_zero_copy_ok(const GPUtronicHandle* h) {
     return h ? h->zero_copy_ok : 0;
 }
 
+/* Test only. Unset, this returns -1 and launches nothing. The guest pulse
+ * word is its own mapped allocation, not a field of GPUtronicControl. */
+static int gold_guest_open(GPUtronicHandle* h, int blocks) {
+    if (!h || blocks <= 0) return -1;
+    cudaDeviceProp prop;
+    cudaGetDeviceProperties(&prop, 0);
+    printf("[GUEST] concurrentKernels=%d\n", prop.concurrentKernels);
+    if (blocks > h->device_sms) blocks = h->device_sms;
+    if (blocks > 84) blocks = 84;
+    int acc = 32;
+    int rounds = 512;
+    const char* pa = getenv("GPUTRONIC_PEAK_ACC");
+    const char* po = getenv("GPUTRONIC_PEAK_ROUNDS");
+    if (h->peak_acc == 4 || h->peak_acc == 8 || h->peak_acc == 16 || h->peak_acc == 32)
+        acc = h->peak_acc;
+    else if (pa && *pa) {
+        int a = atoi(pa);
+        if (a == 4 || a == 8 || a == 16 || a == 32) acc = a;
+        else printf("[GUEST] acc %d is not 4, 8, 16, or 32; using 32\n", a);
+    }
+    if (h->peak_acc > 0 && h->peak_rounds > 0) rounds = h->peak_rounds;
+    else if (po && *po) rounds = atoi(po);
+    if (rounds < 1) rounds = 1;
+    if (rounds > 4096) rounds = 4096;
+    if (cudaHostAlloc((void**)&h->h_guest_pulses, sizeof(unsigned long long),
+                      cudaHostAllocMapped) != cudaSuccess ||
+        cudaHostGetDevicePointer((void**)&h->d_guest_pulses, h->h_guest_pulses, 0) != cudaSuccess ||
+        cudaHostAlloc((void**)&h->h_guest_stop, sizeof(int), cudaHostAllocMapped) != cudaSuccess ||
+        cudaHostGetDevicePointer((void**)&h->d_guest_stop, h->h_guest_stop, 0) != cudaSuccess ||
+        cudaHostAlloc((void**)&h->h_guest_live, sizeof(int), cudaHostAllocMapped) != cudaSuccess ||
+        cudaHostGetDevicePointer((void**)&h->d_guest_live, h->h_guest_live, 0) != cudaSuccess ||
+        cudaHostAlloc((void**)&h->h_guest_mark, 84ULL * 4ULL * sizeof(unsigned long long),
+                      cudaHostAllocMapped) != cudaSuccess ||
+        cudaHostGetDevicePointer((void**)&h->d_guest_mark, h->h_guest_mark, 0) != cudaSuccess) {
+        printf("[GUEST] mapped counter failed; guest is off for this run\n");
+        return -1;
+    }
+    *h->h_guest_pulses = 0ULL;
+    *h->h_guest_stop = 0;
+    *h->h_guest_live = 0;
+    memset(h->h_guest_mark, 0, 84ULL * 4ULL * sizeof(unsigned long long));
+    {
+        const char* gp = getenv("GPUTRONIC_GUEST_PRIORITY");
+        if (gp && strcmp(gp, "1") == 0) {
+            int least = 0, greatest = 0;
+            cudaError_t pr = cudaDeviceGetStreamPriorityRange(&least, &greatest);
+            cudaError_t cr = (pr == cudaSuccess)
+                ? cudaStreamCreateWithPriority(&h->guest_stream, cudaStreamNonBlocking, greatest)
+                : pr;
+            if (cr != cudaSuccess) {
+                printf("[GUEST] priority stream failed; guest is off for this run\n");
+                return -1;
+            }
+            printf("[GUEST] stream priority=%d (highest; range %d..%d)\n",
+                   greatest, greatest, least);
+        } else if (cudaStreamCreateWithFlags(&h->guest_stream, cudaStreamNonBlocking) != cudaSuccess) {
+            printf("[GUEST] stream failed; guest is off for this run\n");
+            return -1;
+        }
+    }
+    h->guest_stream_on = 1;
+    h->guest_blocks = blocks;
+    h->guest_acc = acc;
+    h->guest_rounds = rounds;
+    h->guest_skip0 = h->device_sms >= 2 ? h->device_sms - 2 : -1;
+    h->guest_skip1 = h->device_sms >= 1 ? h->device_sms - 1 : -1;
+    printf("[GUEST] blocks=%d acc=%d rounds=%d threads=%d skip_sm=%d,%d\n",
+           blocks, acc, rounds, h->cfg.threads_per_block, h->guest_skip0, h->guest_skip1);
+    return 0;
+}
+
+static int gold_guest_launch(GPUtronicHandle* h) {
+    if (!h || h->guest_launched || h->guest_blocks <= 0 || !h->guest_stream_on) return -1;
+    *h->h_guest_pulses = 0ULL;
+    *h->h_guest_stop = 0;
+    *h->h_guest_live = 0;
+    if (h->h_guest_mark)
+        memset(h->h_guest_mark, 0, 84ULL * 4ULL * sizeof(unsigned long long));
+    memset(h->guest_enter_seen_us, 0, sizeof h->guest_enter_seen_us);
+    memset(h->guest_pulse_seen_us, 0, sizeof h->guest_pulse_seen_us);
+    __sync_synchronize();
+    int blocks = h->guest_blocks;
+    int threads = h->cfg.threads_per_block;
+    int rounds = h->guest_rounds;
+    int acc = h->guest_acc;
+    unsigned long long* marks = h->d_guest_mark;
+    if (acc == 4)
+        gold_guest_kernel<4><<<blocks, threads, 0, h->guest_stream>>>(
+            h->d_guest_pulses, h->d_guest_stop, h->d_guest_live, marks, rounds,
+            h->guest_skip0, h->guest_skip1);
+    else if (acc == 8)
+        gold_guest_kernel<8><<<blocks, threads, 0, h->guest_stream>>>(
+            h->d_guest_pulses, h->d_guest_stop, h->d_guest_live, marks, rounds,
+            h->guest_skip0, h->guest_skip1);
+    else if (acc == 16)
+        gold_guest_kernel<16><<<blocks, threads, 0, h->guest_stream>>>(
+            h->d_guest_pulses, h->d_guest_stop, h->d_guest_live, marks, rounds,
+            h->guest_skip0, h->guest_skip1);
+    else
+        gold_guest_kernel<32><<<blocks, threads, 0, h->guest_stream>>>(
+            h->d_guest_pulses, h->d_guest_stop, h->d_guest_live, marks, rounds,
+            h->guest_skip0, h->guest_skip1);
+    cudaError_t err = cudaGetLastError();
+    if (err != cudaSuccess) {
+        printf("[GUEST] launch failed: %s\n", cudaGetErrorString(err));
+        return -1;
+    }
+    h->guest_prev_pulses = 0ULL;
+    h->guest_prev_us = now_us();
+    h->guest_rate = 0.0f;
+    h->guest_launched = 1;
+    return 0;
+}
+
+/* Host view of the mapped mark words. The first time a word is non-zero is
+ * the host clock of that observation, relative to guest_run_t0_us later. */
+static void gold_guest_observe_marks(GPUtronicHandle* h, int* entered_out, int* first_out) {
+    int nenter = 0, nfirst = 0;
+    if (h && h->h_guest_mark && h->guest_launched) {
+        int n = h->guest_blocks > 84 ? 84 : h->guest_blocks;
+        double now = now_us();
+        for (int i = 0; i < n; i++) {
+            if (h->h_guest_mark[i * 4]) {
+                nenter++;
+                if (h->guest_enter_seen_us[i] == 0.0) h->guest_enter_seen_us[i] = now;
+            }
+            if (h->h_guest_mark[i * 4 + 2]) {
+                nfirst++;
+                if (h->guest_pulse_seen_us[i] == 0.0) h->guest_pulse_seen_us[i] = now;
+            }
+        }
+    }
+    if (entered_out) *entered_out = nenter;
+    if (first_out) *first_out = nfirst;
+}
+
+static void gold_guest_note_residents(const GPUtronicHandle* h) {
+    if (!h || !h->h_slot || !h->h_smid) {
+        printf("[GUEST] gold resident smids unavailable\n");
+        return;
+    }
+    printf("[GUEST] gold resident smids");
+    int n = 0;
+    for (int i = 0; i < h->cfg.num_sm; i++) {
+        if (h->h_slot[i] == 0u) continue;
+        printf(" %u", h->h_smid[i]);
+        n++;
+    }
+    printf(" count=%d\n", n);
+}
+
+static void gold_guest_print_marks(const GPUtronicHandle* h) {
+    if (!h || !h->h_guest_mark) return;
+    double t0 = h->guest_run_t0_us;
+    if (h->gold_stop_us > 0.0 && t0 > 0.0)
+        printf("[GUEST] gold stop at %.0f ms\n", (h->gold_stop_us - t0) / 1000.0);
+    else
+        printf("[GUEST] gold stop at n/a\n");
+    int n = h->guest_blocks > 84 ? 84 : h->guest_blocks;
+    int entered = 0, published = 0, host_enter = 0, host_pulse = 0;
+    for (int i = 0; i < n; i++) {
+        unsigned long long enter = h->h_guest_mark[i * 4];
+        unsigned long long smid = h->h_guest_mark[i * 4 + 1];
+        unsigned long long first = h->h_guest_mark[i * 4 + 2];
+        unsigned long long last = h->h_guest_mark[i * 4 + 3];
+        double em = (h->guest_enter_seen_us[i] > 0.0 && t0 > 0.0)
+                        ? (h->guest_enter_seen_us[i] - t0) / 1000.0 : -1.0;
+        double pm = (h->guest_pulse_seen_us[i] > 0.0 && t0 > 0.0)
+                        ? (h->guest_pulse_seen_us[i] - t0) / 1000.0 : -1.0;
+        if (enter) entered++;
+        if (first) published++;
+        if (h->guest_enter_seen_us[i] > 0.0) host_enter++;
+        if (h->guest_pulse_seen_us[i] > 0.0) host_pulse++;
+        printf("[GUEST] mark block=%d smid=%llu enter_ns=%llu first_ns=%llu last_ns=%llu enter_seen_ms=%.0f pulse_seen_ms=%.0f\n",
+               i, smid, enter, first, last, em, pm);
+    }
+    printf("[GUEST] marks entered=%d published=%d host_enter=%d host_pulse=%d of %d\n",
+           entered, published, host_enter, host_pulse, n);
+}
+
+static void gold_guest_halt(GPUtronicHandle* h) {
+    if (!h || !h->guest_launched) return;
+    if (h->h_guest_stop) {
+        *h->h_guest_stop = 1;
+        __sync_synchronize();
+    }
+    if (h->guest_stream_on) cudaStreamSynchronize(h->guest_stream);
+    gold_guest_observe_marks(h, NULL, NULL);
+    gold_guest_print_marks(h);
+    h->guest_launched = 0;
+    printf("[GUEST] stopped pulses=%llu live=%d\n",
+           h->h_guest_pulses ? (unsigned long long)*h->h_guest_pulses : 0ULL,
+           h->h_guest_live ? *h->h_guest_live : 0);
+}
+
+static void gold_guest_sample(GPUtronicHandle* h) {
+    if (!h || !h->guest_launched || !h->h_guest_pulses) return;
+    unsigned long long p = *h->h_guest_pulses;
+    double now = now_us();
+    double dt = (now - h->guest_prev_us) * 1e-6;
+    if (h->guest_prev_us > 0.0 && dt > 1e-4)
+        h->guest_rate = (float)((double)(p - h->guest_prev_pulses) / dt);
+    h->guest_prev_pulses = p;
+    h->guest_prev_us = now;
+    int nenter = 0, nfirst = 0;
+    gold_guest_observe_marks(h, &nenter, &nfirst);
+    printf("[GUEST] visible enter=%d first=%d of %d\n", nenter, nfirst, h->guest_blocks);
+}
+
 void gputronic_print_status(const GPUtronicHandle* h, int elapsed_s) {
     if (!h || !h->h_ctrl) return;
-    printf("[TEL] t=%4ds | Z_raw=%.3f Z_hat=%.3f dZ=%.3f | Zc=%.3f Zt=%.3f sel=%s | rate=%.0f rate_t=%.0f | n=%3d | hz~%d | pulses=%llu\n",
-           elapsed_s,
-           h->h_ctrl->z_raw,
-           h->h_ctrl->z_hat,
-           h->h_ctrl->dzdt_hat,
-           h->h_ctrl->z_cuda,
-           h->h_ctrl->z_tensor,
-           h->h_ctrl->ctrl_sensor ? "tensor" : "cuda",
-           h->h_ctrl->rate_ema,
-           h->h_ctrl->rate_tensor_ema,
-           h->h_ctrl->active_sms,
-           h->h_ctrl->control_hz_ema,
-           (unsigned long long)h->h_ctrl->total_work_pulses);
+    if (h->guest_launched) {
+        printf("[TEL] t=%4ds | Z_raw=%.3f Z_hat=%.3f dZ=%.3f | Zc=%.3f Zt=%.3f sel=%s | rate=%.0f rate_t=%.0f | n=%3d | hz~%d | pulses=%llu | guest=%.0f\n",
+               elapsed_s,
+               h->h_ctrl->z_raw,
+               h->h_ctrl->z_hat,
+               h->h_ctrl->dzdt_hat,
+               h->h_ctrl->z_cuda,
+               h->h_ctrl->z_tensor,
+               h->h_ctrl->ctrl_sensor ? "tensor" : "cuda",
+               h->h_ctrl->rate_ema,
+               h->h_ctrl->rate_tensor_ema,
+               h->h_ctrl->active_sms,
+               h->h_ctrl->control_hz_ema,
+               (unsigned long long)h->h_ctrl->total_work_pulses,
+               h->guest_rate);
+    } else {
+        printf("[TEL] t=%4ds | Z_raw=%.3f Z_hat=%.3f dZ=%.3f | Zc=%.3f Zt=%.3f sel=%s | rate=%.0f rate_t=%.0f | n=%3d | hz~%d | pulses=%llu\n",
+               elapsed_s,
+               h->h_ctrl->z_raw,
+               h->h_ctrl->z_hat,
+               h->h_ctrl->dzdt_hat,
+               h->h_ctrl->z_cuda,
+               h->h_ctrl->z_tensor,
+               h->h_ctrl->ctrl_sensor ? "tensor" : "cuda",
+               h->h_ctrl->rate_ema,
+               h->h_ctrl->rate_tensor_ema,
+               h->h_ctrl->active_sms,
+               h->h_ctrl->control_hz_ema,
+               (unsigned long long)h->h_ctrl->total_work_pulses);
+    }
 }
 
 /* ---- Command-line modes [F-13] ---- */
@@ -2051,17 +2463,88 @@ static int mode_run(int duration_s, float target, float kp, float ki) {
 
     GPUtronicHandle* h = gputronic_create(&cfg);
     if (!h) return 1;
+
+    int want_guest = 0;
+    int guest_at_ms = 8000;
+    int stream_first = 0;
+    {
+        const char* gb = getenv("GPUTRONIC_GUEST_BLOCKS");
+        const char* ga = getenv("GPUTRONIC_GUEST_AT_MS");
+        const char* sf = getenv("GPUTRONIC_GUEST_STREAM_FIRST");
+        if (gb && *gb) want_guest = atoi(gb);
+        if (ga && *ga) guest_at_ms = atoi(ga);
+        if (sf && strcmp(sf, "1") == 0) stream_first = 1;
+    }
+    /* Test only. Unset, the guest stream is created after Gold's launch. */
+    if (stream_first && want_guest > 0) {
+        if (gold_guest_open(h, want_guest) != 0) want_guest = 0;
+        else printf("[GUEST] stream created before the Gold launch\n");
+    }
     if (gputronic_start(h) != 0) {
         gputronic_destroy(h);
         return 1;
     }
+    if (want_guest > 0 && !h->guest_stream_on && gold_guest_open(h, want_guest) != 0)
+        want_guest = 0;
+    double run_t0 = now_us();
+    h->guest_run_t0_us = run_t0;
 
     for (int s = 0; s < duration_s && !g_signal_stop; s++) {
         usleep(1000000);
+        if (want_guest > 0 && !h->guest_launched &&
+            (now_us() - run_t0) / 1000.0 >= (double)guest_at_ms) {
+            double elapsed_ms = (now_us() - run_t0) / 1000.0;
+            if (gold_guest_launch(h) == 0) {
+                printf("[GUEST] launched at %.0f ms\n", elapsed_ms);
+                gold_guest_note_residents(h);
+                int nenter = 0, nfirst = 0;
+                gold_guest_observe_marks(h, &nenter, &nfirst);
+                printf("[GUEST] visible enter=%d first=%d of %d\n",
+                       nenter, nfirst, h->guest_blocks);
+            } else
+                want_guest = 0;
+        }
+        gold_guest_sample(h);
         gputronic_print_status(h, s + 1);
     }
 
     gputronic_stop(h);
+    gputronic_destroy(h);
+    return 0;
+}
+
+/* Guest grid only. The Gold persistent kernel is not launched. */
+static int mode_guest(int sec, int blocks) {
+    if (sec <= 0) sec = 10;
+    if (blocks <= 0) {
+        const char* gb = getenv("GPUTRONIC_GUEST_BLOCKS");
+        blocks = (gb && *gb) ? atoi(gb) : 28;
+    }
+    GPUtronicConfig cfg;
+    gputronic_config_gold(&cfg);
+    cfg.launch_selftest_kernel = 0;
+    cfg.csv_path = NULL;
+    GPUtronicHandle* h = gputronic_create(&cfg);
+    if (!h) return 1;
+    printf("[GUEST] gold resident=0\n");
+    h->guest_run_t0_us = now_us();
+    if (gold_guest_open(h, blocks) != 0 || gold_guest_launch(h) != 0) {
+        printf("[GUEST] launch failed\n");
+        gputronic_destroy(h);
+        return 1;
+    }
+    printf("[GUEST] launched at 0 ms\n");
+    gold_guest_note_residents(h);
+    for (int s = 0; s < sec && !g_signal_stop; s++) {
+        usleep(1000000);
+        gold_guest_sample(h);
+        printf("[GUEST] t=%4ds | rate=%.0f | pulses=%llu | blocks=%d live=%d\n",
+               s + 1, h->guest_rate,
+               h->h_guest_pulses ? (unsigned long long)*h->h_guest_pulses : 0ULL,
+               h->guest_blocks,
+               h->h_guest_live ? *h->h_guest_live : 0);
+    }
+    gold_guest_halt(h);
     gputronic_destroy(h);
     return 0;
 }
@@ -2211,10 +2694,12 @@ static int mode_step(void) {
     return 0;
 }
 
-/* Closed-loop short validation after dyno */
+/* Closed-loop short validation after dyno. Commands 1.5 so the gate still
+ * requires a closed rate under 90% of free run. Unset runs keep the macro. */
 static int mode_closedloop_check(int seconds) {
     GPUtronicConfig cfg;
     gputronic_config_gold(&cfg);
+    cfg.target_z = 1.5f;
     cfg.csv_path = "results/gputronic_gold_closedloop.csv";
 
     GPUtronicHandle* h = gputronic_create(&cfg);
@@ -2299,10 +2784,15 @@ static int mode_closedloop_check(int seconds) {
 /* ---- Synthetic load tests T6/T7 and full-width co-run for T8 ---- */
 
 #define GOLD_LOAD_MAX 4096
-typedef struct { double t_ms; unsigned int scale_milli; } GoldLoadPoint;
+typedef struct {
+    double t_ms;
+    unsigned int scale_milli;
+    int sms; /* -1: leave the open-loop count alone. Closed loop ignores this. */
+} GoldLoadPoint;
 
-/* Schedule file: one "t_ms scale" pair per line (scale as a factor, e.g. 1.2),
- * '#' starts a comment. t_ms counts from the end of calibration. */
+/* Schedule file: "t_ms scale" per line, optional third column active_sms.
+ * Scale is a factor (1.2). '#' starts a comment. t_ms counts from the end
+ * of calibration. A count below the SM floor is raised to that floor. */
 static int gold_load_read(const char* path, GoldLoadPoint* p, int maxn) {
     FILE* f = fopen(path, "r");
     if (!f) { fprintf(stderr, "[LOAD] cannot open %s\n", path); return -1; }
@@ -2310,15 +2800,41 @@ static int gold_load_read(const char* path, GoldLoadPoint* p, int maxn) {
     int n = 0;
     while (n < maxn && fgets(line, sizeof line, f)) {
         double t, sc;
+        int sms = -1;
+        int got;
         if (line[0] == '#') continue;
-        if (sscanf(line, "%lf %lf", &t, &sc) == 2 && sc > 0.0) {
+        got = sscanf(line, "%lf %lf %d", &t, &sc, &sms);
+        if (got >= 2 && sc > 0.0) {
+            if (got == 2 || sms < 0) sms = -1;
+            else if (sms < GPUTRONIC_SM_FLOOR) sms = GPUTRONIC_SM_FLOOR;
             p[n].t_ms = t;
             p[n].scale_milli = (unsigned int)(sc * 1000.0 + 0.5);
+            p[n].sms = sms;
             n++;
         }
     }
     fclose(f);
     return n;
+}
+
+/* Unset: *out is NULL, *np is 0, and nothing is printed. Set: read the file
+ * or fail. An empty or unreadable file must not run as scale 1.0. */
+static int gold_open_sched_points(GoldLoadPoint** out, int* np) {
+    static GoldLoadPoint pts[GOLD_LOAD_MAX];
+    const char* path = getenv("GPUTRONIC_OPEN_SCHED");
+    *out = NULL;
+    *np = 0;
+    if (!path || !path[0]) return 0;
+    int n = gold_load_read(path, pts, GOLD_LOAD_MAX);
+    if (n <= 0) {
+        if (n == 0) fprintf(stderr, "[SCHED] %s has no points\n", path);
+        return 1;
+    }
+    printf("[SCHED] open-loop schedule %s, %d points (unset keeps scale 1.0 and the launch count)\n",
+           path, n);
+    *out = pts;
+    *np = n;
+    return 0;
 }
 
 /* Bursts of 2, 4, 8, 16, 50, 200 ms at `scale`, `reps` times each in a seeded
@@ -2334,25 +2850,40 @@ static int gold_load_bursts(GoldLoadPoint* p, int maxn, double scale, unsigned i
     double t = 10000.0;
     int n = 0;
     for (int i = 0; i < m && n + 2 <= maxn; i++) {
-        p[n].t_ms = t; p[n].scale_milli = (unsigned int)(scale * 1000.0 + 0.5); n++;
+        p[n].t_ms = t; p[n].scale_milli = (unsigned int)(scale * 1000.0 + 0.5); p[n].sms = -1; n++;
         t += order[i];
-        p[n].t_ms = t; p[n].scale_milli = 1000u; n++;
+        p[n].t_ms = t; p[n].scale_milli = 1000u; p[n].sms = -1; n++;
         t += 1500.0 + (double)(rand() % 1001);
     }
     return n;
 }
 
-/* Run closed loop at Z 1.5 (or open-loop full width if full_width), wait for
+/* Run closed loop at the compiled target (or open-loop full width if full_width), wait for
  * calibration, then apply the schedule and log one row per 10 ms bin. */
 /* full_width: 0 closed loop, 1 open loop all SMs, >1 open loop at that many SMs (T10).
  * Bin size: GPUTRONIC_TRACE_BIN_US (default 1 ms with the tally, else 10 ms, minimum
  * 100). Rows are streamed to the file, so memory use does not grow with run length.
  * GPUTRONIC_STEP_AT_MS and GPUTRONIC_STEP_SMS, and the STEP2 pair, are test only.
  * During this timed loop they change the open-loop SM count. Unset, the count stays. */
+static unsigned long long gold_work_sum(GPUtronicHandle* h, cudaStream_t st, unsigned long long* buf);
+
 static int gold_load_run(const char* csv_bin, const GoldLoadPoint* p, int np, int duration_s, int full_width) {
     GPUtronicConfig cfg;
     gputronic_config_gold(&cfg);
     cfg.csv_path = full_width ? "results/gputronic_gold_fullwidth.csv" : "results/gputronic_gold_load.csv";
+    /* Test only. loadfile has no Z argument. Unset keeps the compiled target.
+     * `run` takes Z on the command line and does not read this. */
+    {
+        const char* tz = getenv("GPUTRONIC_TARGET_Z");
+        if (tz && *tz) {
+            float v = (float)atof(tz);
+            if (v > 0.0f && v < 20.0f) {
+                cfg.target_z = v;
+                printf("[TARGET] GPUTRONIC_TARGET_Z=%.3f (unset keeps %.1f)\n",
+                       v, (double)GPUTRONIC_GOLD_TARGET_Z);
+            }
+        }
+    }
     GPUtronicHandle* h = gputronic_create(&cfg);
     if (!h) return 1;
     if (gputronic_start(h) != 0) { gputronic_destroy(h); return 1; }
@@ -2406,6 +2937,23 @@ static int gold_load_run(const char* csv_bin, const GoldLoadPoint* p, int np, in
                       "rail_ticks,sm_moves,p_only_moves\n");
     unsigned long long pv[7] = {h->st_loop, h->st_ticks, h->st_db_skip, h->st_int_upd,
                                 h->st_rail, h->st_moves, h->st_p_only};
+    /* T9 counter, only when the run asked for it. One sample a second, on its
+     * own stream, so the copy does not wait for the resident kernel. */
+    cudaStream_t wr_st = 0;
+    unsigned long long* wr_buf = NULL;
+    unsigned long long wr_p = 0, wr_w = 0;
+    int wr_on = 0;
+    if (h->d_work &&
+        cudaStreamCreateWithFlags(&wr_st, cudaStreamNonBlocking) == cudaSuccess) {
+        wr_buf = (unsigned long long*)malloc((size_t)h->cfg.num_sm * 32 * sizeof(unsigned long long));
+        if (wr_buf) {
+            wr_on = 1;
+            wr_p = h->h_ctrl->total_work_pulses;
+            wr_w = gold_work_sum(h, wr_st, wr_buf);
+        } else {
+            cudaStreamDestroy(wr_st);
+        }
+    }
     double t0 = now_us();
     double next_bin = 0.0;
     int k = 0, last_print = -1;
@@ -2425,11 +2973,26 @@ static int gold_load_run(const char* csv_bin, const GoldLoadPoint* p, int np, in
             gputronic_set_open_loop_sms(h, step2_sms);
             step2_done = 1;
         }
-        while (k < np && p[k].t_ms <= t_ms) cur = p[k++].scale_milli;
+        while (k < np && p[k].t_ms <= t_ms) {
+            cur = p[k].scale_milli;
+            /* The count column is open-loop only. Closed-loop loadfile keeps
+             * its two-column behaviour. A count at or above the launch is
+             * every block (open_loop_sms 0). */
+            if (full_width && p[k].sms >= 0) {
+                int nsm = p[k].sms;
+                if (nsm >= h->cfg.num_sm) nsm = 0;
+                else if (nsm < GPUTRONIC_SM_FLOOR) nsm = GPUTRONIC_SM_FLOOR;
+                gputronic_set_open_loop_sms(h, nsm);
+            }
+            k++;
+        }
         if (cur != h->h_ctrl->work_scale_milli) {
             h->h_ctrl->work_scale_milli = cur;
             __sync_synchronize();
-            if (cur > 1000u) __sync_fetch_and_or(&h->h_ctrl->control_flags, GPUTRONIC_FLAG_LOAD);
+            /* Pulse-skip engages only above 1.0. The real-work load also
+             * engages below 1.0, so a lighter scale still reaches the kernel. */
+            int load_on = h->work_load ? (cur != 1000u) : (cur > 1000u);
+            if (load_on) __sync_fetch_and_or(&h->h_ctrl->control_flags, GPUTRONIC_FLAG_LOAD);
             else __sync_fetch_and_and(&h->h_ctrl->control_flags, ~GPUTRONIC_FLAG_LOAD);
         }
         int sampled = 0;
@@ -2483,7 +3046,22 @@ static int gold_load_run(const char* csv_bin, const GoldLoadPoint* p, int np, in
             while (next_bin <= t_ms) next_bin += bin_ms;
         }
         int sec = (int)(t_ms / 1000.0);
-        if (sec != last_print) { last_print = sec; if (sec > 0) gputronic_print_status(h, sec); }
+        if (sec != last_print) {
+            last_print = sec;
+            if (sec > 0) {
+                gold_guest_sample(h);
+                gputronic_print_status(h, sec);
+                if (wr_on) {
+                    unsigned long long pn = h->h_ctrl->total_work_pulses;
+                    unsigned long long wn = gold_work_sum(h, wr_st, wr_buf);
+                    double dp = (double)(pn - wr_p), dw = (double)(wn - wr_w);
+                    double ratio = dw > 0.0 ? dp * (double)GOLD_BATCH / dw : 0.0;
+                    printf("[WORK] t=%ds pulses=%.0f batches=%.0f ratio=%.5f\n", sec, dp, dw, ratio);
+                    wr_p = pn;
+                    wr_w = wn;
+                }
+            }
+        }
         if (!sampled) usleep(200);
     }
     __sync_fetch_and_and(&h->h_ctrl->control_flags,
@@ -2492,6 +3070,10 @@ static int gold_load_run(const char* csv_bin, const GoldLoadPoint* p, int np, in
     if (f) fclose(f);
     if (fa) fclose(fa);
     free(a_prev);
+    if (wr_on) {
+        cudaStreamDestroy(wr_st);
+        free(wr_buf);
+    }
     gputronic_stop(h);
     gputronic_destroy(h);
     printf("[LOAD] wrote %s\n", csv_bin);
@@ -2571,7 +3153,7 @@ static void usage(const char* argv0) {
     printf("  %s step            # open-loop SM-count step response\n", argv0);
     printf("  %s check           # dyno + 20s closed-loop gate\n", argv0);
     printf("  %s all             # dyno + step + closed-loop\n", argv0);
-    printf("  %s loadstep [sec] [scale] [t_on_s] [t_off_s]  # T6: Z 1.5, load step (default 60 1.2 20 0=hold)\n", argv0);
+    printf("  %s loadstep [sec] [scale] [t_on_s] [t_off_s]  # T6: compiled target, load step (default 60 1.2 20 0=hold)\n", argv0);
     printf("  %s bursts [scale] [seed] [reps]              # T7: 2..200 ms bursts (default 1.2 1 5)\n", argv0);
     printf("  %s loadfile <file> [sec]                      # schedule file, lines \"t_ms scale\"\n", argv0);
     printf("  %s noise [sms] [sec]                         # T10: open loop at fixed SMs, Z noise floor (default 46 30)\n", argv0);
@@ -2580,12 +3162,23 @@ static void usage(const char* argv0) {
     printf("    GPUTRONIC_PULSE_LOCAL=1\n");
     printf("    GPUTRONIC_CTRL_CACHE=1\n");
     printf("    GPUTRONIC_CTRL_CACHE_US=1000   # cache period, only with CTRL_CACHE=1\n");
+    printf("    GPUTRONIC_RATE_WIN_US=8000     # rate window, us; unset keeps 8 ms\n");
     printf("    GPUTRONIC_ICLAMP_SMS=6         # clamp in SMs; unset keeps the scaled law\n");
+    printf("    GPUTRONIC_IDLE_WORK=1          # idle blocks do the work and add to the one total\n");
+    printf("    GPUTRONIC_TARGET_Z=<z>         # loadfile/loadstep only; unset keeps 1.0\n");
     printf("    GPUTRONIC_IDLE_EXIT=1          # idle block returns; host launches the rest\n");
     printf("    GPUTRONIC_RELAUNCH=1           # new grid at the commanded count\n");
     printf("    GPUTRONIC_RELAUNCH_HOLD_US=5000\n");
     printf("    GPUTRONIC_PEAK_REPS / GPUTRONIC_PEAK_CHAINS / GPUTRONIC_THREADS\n");
     printf("    GPUTRONIC_PEAK_ACC (4|8|16|32) / GPUTRONIC_PEAK_ROUNDS (default 32)\n");
+    printf("    GPUTRONIC_WORK_LOAD=1          # scale changes FMA rounds; every batch pulses\n");
+    printf("    GPUTRONIC_OPEN_SCHED=<path>    # fullwidth/noise: t_ms scale [sms]; unset keeps scale 1.0\n");
+    printf("    GPUTRONIC_GUEST_BLOCKS=<n>     # second kernel, own pulse word, off if unset\n");
+    printf("    GPUTRONIC_GUEST_AT_MS=8000     # launch the guest this many ms after run starts\n");
+    printf("    GPUTRONIC_GUEST_STREAM_FIRST=1 # test: create the guest stream before Gold's\n");
+    printf("    GPUTRONIC_GUEST_PRIORITY=1     # test: highest stream priority, off if unset\n");
+    printf("    GPUTRONIC_GOLD_NONBLOCK=1      # test: Gold kernel on a non-blocking stream\n");
+    printf("  %s guest [sec] [blocks]                       # guest only, Gold kernel not launched\n", argv0);
     printf("    GPUTRONIC_STEP_AT_MS / GPUTRONIC_STEP_SMS   # test only, during noise or loadstep\n");
     printf("  %s ratio [hold_s] [n1,n2,...]                 # T9: pulse-to-work ratio (default 5, N,3N/4,N/2,N/4)\n", argv0);
     printf("  %s fullwidth [sec]                            # T8: open loop, all SMs, no controller\n", argv0);
@@ -2625,8 +3218,8 @@ int main(int argc, char** argv) {
         double toff = argc >= 6 ? atof(argv[5]) : 0.0;
         if (sec <= 0) sec = 60;
         int n = 0;
-        pts[n].t_ms = ton * 1000.0; pts[n].scale_milli = (unsigned int)(sc * 1000.0 + 0.5); n++;
-        if (toff > ton) { pts[n].t_ms = toff * 1000.0; pts[n].scale_milli = 1000u; n++; }
+        pts[n].t_ms = ton * 1000.0; pts[n].scale_milli = (unsigned int)(sc * 1000.0 + 0.5); pts[n].sms = -1; n++;
+        if (toff > ton) { pts[n].t_ms = toff * 1000.0; pts[n].scale_milli = 1000u; pts[n].sms = -1; n++; }
         return gold_load_run("results/gputronic_gold_loadstep_10ms.csv", pts, n, sec, 0);
     }
     if (strcmp(mode, "bursts") == 0) {
@@ -2652,16 +3245,31 @@ int main(int argc, char** argv) {
         int sec = argc >= 4 ? atoi(argv[3]) : 30;
         if (nsm < GPUTRONIC_SM_FLOOR) nsm = GPUTRONIC_SM_FLOOR;
         if (sec <= 0) sec = 30;
-        return gold_load_run("results/gputronic_gold_noise.csv", NULL, 0, sec, nsm);
+        {
+            GoldLoadPoint* pts = NULL;
+            int np = 0;
+            if (gold_open_sched_points(&pts, &np) != 0) return 1;
+            return gold_load_run("results/gputronic_gold_noise.csv", pts, np, sec, nsm);
+        }
     }
     if (strcmp(mode, "ratio") == 0) {
         int hold = argc >= 3 ? atoi(argv[2]) : 5;
         return mode_ratio(hold > 0 ? hold : 5, argc >= 4 ? argv[3] : NULL);
     }
+    if (strcmp(mode, "guest") == 0) {
+        int sec = argc >= 3 ? atoi(argv[2]) : 10;
+        int blocks = argc >= 4 ? atoi(argv[3]) : 0;
+        return mode_guest(sec, blocks);
+    }
     if (strcmp(mode, "fullwidth") == 0) {
         int sec = argc >= 3 ? atoi(argv[2]) : 120;
         if (sec <= 0) sec = 120;
-        return gold_load_run("results/gputronic_gold_fullwidth_10ms.csv", NULL, 0, sec, 1);
+        {
+            GoldLoadPoint* pts = NULL;
+            int np = 0;
+            if (gold_open_sched_points(&pts, &np) != 0) return 1;
+            return gold_load_run("results/gputronic_gold_fullwidth_10ms.csv", pts, np, sec, 1);
+        }
     }
 
     /* run [sec] [Z] [Kp] [Ki]  OR bare defaults when mode omitted */
