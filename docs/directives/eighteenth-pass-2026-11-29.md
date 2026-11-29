@@ -1,8 +1,8 @@
 # Eighteenth pass: host-only simulator of the current law on the fifteenth-pass plant
 
-This follows the seventeenth-pass landing on `main` (`7e8a957`, stamp `4117e4f`, tip `103cd7c`, report `docs/analysis/seventeenth-pass-2026-11-29.md`, including "Notes for the next directive"). Start from `origin/main` at `103cd7c`. Do not start from `origin/controller-fixes` (`29e0547`, pre-rename source) or from `test-results/2026-11-29_seventeenth-pass` at `819b3ee` (that tip lacks the notes). Create `test-results/2026-11-29_eighteenth-pass` from `103cd7c`. If you run on a later date, use that date in the branch, the log directory, and the report name, and say so. Put the report at `docs/analysis/eighteenth-pass-2026-11-29.md`.
+This follows the seventeenth-pass landing on `main` (`7e8a957`, stamp `4117e4f`, tip `103cd7c`, report `docs/analysis/seventeenth-pass-2026-11-29.md`, including "Notes for the next directive"). Start from `origin/main` at `103cd7c`. Do not start from `test-results/2026-11-29_seventeenth-pass` at `819b3ee` (that tip lacks the notes). The directives branch is `controller-fixes` (current tree, a fast-forward of `103cd7c` plus documentation). Create `test-results/2026-11-29_eighteenth-pass` from `103cd7c`, then do item 0. If you run on a later date, use that date in the branch, the log directory, and the report name, and say so. Put the report at `docs/analysis/eighteenth-pass-2026-11-29.md`.
 
-**Do not merge to `main`.** The seventeenth pass's go-ahead was for that landing only. This pass posts to the results branch and nowhere else. Do not force-push. Do not rewrite history. Do not touch `origin/controller-fixes`.
+**Docs-only landing on `main` is approved at the start of this pass.** Ben approved a regular (non-force) push to `main` of exactly `ROADMAP.md`, `GROK_BOT.md`, and `docs/directives/`, so `main`'s `GROK_BOT.md` no longer points at the retired `controller-fixes-2026-11` name. The simulator itself must not merge to `main`. The seventeenth pass's go-ahead does not cover the simulator. Do not force-push `controller-fixes`; it is the live directives branch. Do not rewrite history.
 
 This is a host-only pass. No GPU is required, and a missing CUDA toolkit is not a failure. Do not change the compiled law or the gains. The law is unlocked for the nineteenth-pass redesign, not for this pass. Do not start the nineteenth, the later sensor or actuator passes, or the deferred sixteenth measurement.
 
@@ -10,7 +10,7 @@ Commits are by `bencoupland <59298259+bencoupland@users.noreply.github.com>`. Se
 
 ## Start here
 
-Do item 1 (work branch and the missing window test) first, then item 2 (simulator architecture), then item 3 (the measured plant), then item 4 (the three cases), then item 5 (validation against the fifteenth-pass closed loop), then item 6 (the harness hook only), then the success criteria in item 7 and the report and checks in item 8.
+Do item 0 (bring the docs onto the results branch and land them on `main`) first, then item 1 (the missing window test), then item 2 (simulator architecture), then item 3 (the measured plant), then item 4 (the three cases), then item 5 (validation against the fifteenth-pass closed loop), then item 6 (the harness hook only), then the success criteria in item 7 and the report and checks in item 8.
 
 **You may argue.** If you disagree with a directive, say so in the report with your reasoning and evidence, before or instead of carrying it out. A reasoned objection counts as a result. Don't quietly work around a directive. The readings below are Grok Bot's. If the code, the fifteenth-pass report, or the logs say otherwise, they win, and say so.
 
@@ -32,9 +32,17 @@ Do item 1 (work branch and the missing window test) first, then item 2 (simulato
 - New logs go in the store named by `docs/LOGS.md`, not back into git. Simulator CSVs and the summary may be committed under `results/` or `docs/analysis/` if they are small; do not add `logs/` back.
 - Display blanking still needs Ben's written yes and is out of scope here.
 
+## 0. Docs onto the results branch, then a docs-only landing on `main`
+
+`controller-fixes` at the start of this pass is a fast-forward of `103cd7c` with only documentation changes: `ROADMAP.md`, the `GROK_BOT.md` pointer update, and `docs/directives/` (including this file). Bring those files onto the results branch from `controller-fixes` (docs only; `git checkout origin/controller-fixes -- ROADMAP.md GROK_BOT.md docs/directives/` and commit, or fast-forward to the `controller-fixes` tip). Prefer keeping the existing SHAs.
+
+Then land exactly that docs tip on `main` with a regular, non-force push. If `main` is still `103cd7c`, `git merge --ff-only origin/controller-fixes` (or a push of that tip to `main`) is the landing. After it, `main` has `ROADMAP.md` and a `GROK_BOT.md` that names `controller-fixes`, and `git merge-base --is-ancestor 103cd7c origin/main` still holds.
+
+Build the simulator on the results branch from that same docs tip. Do not push later simulator commits to `main`. Do not force-push `controller-fixes`.
+
 ## 1. Work branch and the missing window test
 
-Create the results branch from `103cd7c`. Add a test to `tests/test_gputronic_law.c` for the 8 ms window edge the seventeenth report described and the review noted was missing: a tick of `0.003f` plus a tick of `0.005f` sums to just under 8 ms and must not close; contrast with two ticks of `0.004f`, which do close. Keep the existing bit-exact cases. `make host-check` must still pass with `gcc` and must not invoke `nvcc`.
+The results branch already exists from item 0. Add a test to `tests/test_gputronic_law.c` for the 8 ms window edge the seventeenth report described and the review noted was missing: a tick of `0.003f` plus a tick of `0.005f` sums to just under 8 ms and must not close; contrast with two ticks of `0.004f`, which do close. Keep the existing bit-exact cases. `make host-check` must still pass with `gcc` and must not invoke `nvcc`.
 
 ## 2. Simulator architecture
 
@@ -95,7 +103,7 @@ Give the simulator a single law hook (a function pointer, or a small `GPUtronicL
 
 These are criteria, not predictions.
 
-- **Branch and rule.** Work is on `test-results/2026-11-29_eighteenth-pass` (or the dated equivalent). `origin/main` is unchanged. No force-push. `origin/controller-fixes` is unchanged.
+- **Branch and rule.** Work is on `test-results/2026-11-29_eighteenth-pass` (or the dated equivalent). The docs tip is on `main` as a regular fast-forward of `103cd7c`. Simulator commits are not on `main`. No force-push. `controller-fixes` is the live directives branch and was not force-pushed by this pass.
 - **Law unchanged.** `src/gputronic_law.c` formulas are the ones on `103cd7c`, except any typo-class bug you found and argued. Gains and defaults are unchanged. `make host-check` passes and includes the 0.003+0.005 window case.
 - **One implementation.** The simulator links `gputronic_law.o`. It forms Z, calls the law, then clamps SMs. Tick and window match `main`.
 - **Measured plant.** Every plant parameter is cited. The 4.7 percent step has no invented cause. Seeds are recorded and a rerun matches.
@@ -113,7 +121,7 @@ Checks:
 - `make host-check` passes with `gcc` and no `nvcc`, and fails if you temporarily break the new 0.003+0.005 case (fix it again before you commit).
 - `make sim` and `make sim-check` run without a GPU or a CUDA toolkit.
 - `git ls-files logs` is still empty. `.gitignore` still lists `logs/`.
-- `git ls-remote origin` still shows `main` at `103cd7c` and `controller-fixes` at `29e0547`. Push only the results branch.
+- After item 0, `git ls-remote origin` shows `main` at the docs tip (a fast-forward of `103cd7c`; `ROADMAP.md` is on that tree) and `controller-fixes` at the same docs tip, or still at that tip if you have not added further directive commits. It does not show `controller-fixes-2026-11`. It does not show `controller-fixes` at `29e0547`. After the simulator work, push the results branch. Do not push simulator commits to `main`. Do not force-push `controller-fixes`.
 
 ## Follow-on (not this pass)
 
