@@ -1,4 +1,4 @@
-GPUTronic Gold Dyno Report
+GPUtronic Gold Dyno Report
 R2=0.9922 slope=6797.533619 intercept=2280.0 plant_ok=1 decreasing=1 PASS=1
 active_sms=82 rate=534454.9
 active_sms=61 rate=421270.7

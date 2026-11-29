@@ -1,4 +1,4 @@
-GPUTronic Transfer Dyno Report
+GPUtronic Transfer Dyno Report
 R2=0.9938 slope=3316.241511 intercept=-11581.9 rate_cut=1 flop_cut=1 coupled=1 PASS=1
 flops_per_pulse=32768 tiles_per_pulse=32
 sleep=82 rate=251879.6 gflops=8.253592
