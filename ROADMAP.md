@@ -26,9 +26,10 @@ Z held tightly in band, and fast recovery under varying loads. The current 5080 
 | 1–15 | Done. Pascal governor (Jan 2026) through Gold SM-count control on the RTX 5080, plant mapping, and closed-loop hunts still open on the 49 million plant. Code tip `379a43e`, on `main`. |
 | 16 | Written, deferred. Measurement of the 47→49 million plant step and the hunt. Display blanking (item 2b) needs Ben's written yes. Not cancelled. |
 | 17 | Done. `main` is the single source of truth at the seventeenth-pass landing (`7e8a957`; current tip `103cd7c`). Logs left the tip; the control law is in `src/gputronic_law.c`; `make host-check` is the CPU gate. |
-| 18 | Current. Host-only simulator of the current law on the fifteenth-pass plant. Directive on `controller-fixes`. Results go to a `test-results/*` branch. A docs-only landing on `main` (roadmap, `GROK_BOT.md`, directives) is approved at the start of the pass; the simulator itself does not merge to `main`. |
-| 19 | Next after 18. Controller redesign (hysteresis or a deadband on the command, one decision per rate window, incremental form, usable integral), dropped into the simulator hook, then confirmed on the 5080. |
-| Later | Sensor pass (hardware-counter work measure beside the pulse count). Actuator-yield pass (shed SMs actually yield; power, bandwidth, co-runner at a held Z). Then the deferred sixteenth plant-step measurement. |
+| 18 | Done. Host-only simulator of the current law on the fifteenth-pass plant (`test-results/2026-11-29_eighteenth-pass`, `e8f4083`). In band and load-window Z SD match; SM moves miss (183 against 506) and stay as the recorded baseline. Docs landed on `main` at `30596bd`. |
+| 19 | Current. PM Sampling sensor characterization on the 5080: whether CUPTI PM Sampling counters track completions tightly enough to be a load-agnostic work sensor, the real sampling ceiling, and how much shed-SM spin contaminates the signal. The PM signal is logged, not used to steer; law and simulator plant unchanged. |
+| 20 | Next. Controller redesign (hysteresis or a deadband on the command, one decision per rate window, incremental form, usable integral), dropped into the simulator hook, then confirmed on the 5080. The sensor it runs on follows from pass 19. |
+| Later | Actuator-yield pass (shed SMs actually yield; power, bandwidth, co-runner at a held Z). Then the deferred sixteenth plant-step measurement. |
 
 ## How the agents work
 
