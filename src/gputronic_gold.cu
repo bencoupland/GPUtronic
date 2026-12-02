@@ -190,7 +190,10 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
  * default. fullwidth and noise then read a loadfile-format schedule
  * (t_ms scale, optional active_sms). Unset keeps scale 1.0 and the launch
  * count. A count at or above the launch means every block. Closed-loop
- * loadfile ignores the third column. GPUTRONIC_IDLE_WORK=1 is a test, off by default.
+ * loadfile ignores the third column. GPUTRONIC_HOLD_NFF=1 is a test, off
+ * by default. After calibration, an open-loop fullwidth or noise run holds
+ * the count at n_ff rounded to an integer. Unset, the launch count or the
+ * noise argument stands. GPUTRONIC_IDLE_WORK=1 is a test, off by default.
  * Blocks past active_sms then run the same body and atomicAdd into
  * total_work_pulses. Unset, those blocks do not. GPUTRONIC_IDLE_EXIT=1
  * makes an idle block return.
@@ -2890,6 +2893,18 @@ static int gold_load_run(const char* csv_bin, const GoldLoadPoint* p, int np, in
     h->h_ctrl->work_scale_milli = 1000u;
     while (!h->calibrated && !g_signal_stop) usleep(1000);
     if (full_width) gputronic_set_open_loop_sms(h, full_width > 1 ? full_width : 0);
+    {
+        /* Test only. The schedule is read before calibration, so it cannot
+         * name this run's n_ff. Unset, the count above stands. */
+        const char* hn = getenv("GPUTRONIC_HOLD_NFF");
+        if (full_width && hn && strcmp(hn, "1") == 0) {
+            int nsm = (int)(h->n_ff + 0.5f);
+            if (nsm < GPUTRONIC_SM_FLOOR) nsm = GPUTRONIC_SM_FLOOR;
+            if (nsm > h->cfg.num_sm) nsm = h->cfg.num_sm;
+            printf("[HOLD] open loop at rounded n_ff %d (n_ff=%.2f)\n", nsm, (double)h->n_ff);
+            gputronic_set_open_loop_sms(h, nsm >= h->cfg.num_sm ? 0 : nsm);
+        }
+    }
     if (h->select_pass_mask || h->select_sm_lo || h->select_sm_hi) {
         __sync_fetch_and_or(&h->h_ctrl->control_flags, GPUTRONIC_FLAG_SELECT);
         printf("[SELECT] flag on. The block-index gate is off for this hold.\n");
@@ -2930,8 +2945,10 @@ static int gold_load_run(const char* csv_bin, const GoldLoadPoint* p, int np, in
     clock_gettime(CLOCK_REALTIME, &rt);
     printf("[LOAD] calibrated; schedule t=0 at wall %ld.%09ld (CLOCK_REALTIME), %d points, %d s\n",
            (long)rt.tv_sec, rt.tv_nsec, np, duration_s);
-    const char* no_trace = getenv("GPUTRONIC_NO_CSV");
-    FILE* f = (no_trace && strcmp(no_trace, "1") == 0) ? NULL : fopen(csv_bin, "w");
+    /* GPUTRONIC_NO_CSV skips the 10 us control-thread file only. This binned
+     * trace is the load log, written from this thread, so a run can drop the
+     * 10 us file without losing the window samples. */
+    FILE* f = fopen(csv_bin, "w");
     if (f) fprintf(f, "wall_s,t_ms,scale,z_raw,z_hat,active_sms,integral,clamp,rate_ema,sensor,"
                       "win_pulses,p_term,loop_iters,loop_hz,pi_ticks,deadband_held,integral_updates,"
                       "rail_ticks,sm_moves,p_only_moves\n");
@@ -3173,6 +3190,7 @@ static void usage(const char* argv0) {
     printf("    GPUTRONIC_PEAK_ACC (4|8|16|32) / GPUTRONIC_PEAK_ROUNDS (default 32)\n");
     printf("    GPUTRONIC_WORK_LOAD=1          # scale changes FMA rounds; every batch pulses\n");
     printf("    GPUTRONIC_OPEN_SCHED=<path>    # fullwidth/noise: t_ms scale [sms]; unset keeps scale 1.0\n");
+    printf("    GPUTRONIC_HOLD_NFF=1           # open loop holds round(n_ff); unset keeps the count\n");
     printf("    GPUTRONIC_GUEST_BLOCKS=<n>     # second kernel, own pulse word, off if unset\n");
     printf("    GPUTRONIC_GUEST_AT_MS=8000     # launch the guest this many ms after run starts\n");
     printf("    GPUTRONIC_GUEST_STREAM_FIRST=1 # test: create the guest stream before Gold's\n");
