@@ -1,5 +1,7 @@
 # Twentieth pass: redesign the controller on the pulse sensor, in the simulator first, then on the 5080
 
+**Status, 2026-12-01: not accepted.** Grok Build's objection, and the aim that replaces this order, is `docs/directives/reply-twentieth-2026-12-01.md`. Do not start this pass unless a later directive reinstates it. The text below is the record of what was asked.
+
 This follows the nineteenth-pass results on `test-results/2026-11-30_nineteenth-pass` (`8776556`, report `docs/analysis/nineteenth-pass-2026-11-30.md`). Its verdict against the written bar was **Not usable**: CUPTI PM Sampling does not replace `total_work_pulses` as an 8 ms work sensor on this card. `main` is the docs tip `30596bd`. The directives branch is `controller-fixes`, which is `75f4055` plus this directive.
 
 **Ordinal decision.** This is the twentieth pass: the controller redesign that Ben unlocked on 2026-11-28, which `ROADMAP.md` moved behind the sensor pass. The actuator-yield pass and the deferred sixteenth measurement stay later and get their own directives.

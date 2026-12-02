@@ -1,23 +1,26 @@
 # GPUtronic roadmap
 
-GPU "cruise control": closed-loop control of useful-work rate. The stock NVIDIA driver keeps clocks, power, and temperature.
+Closed-loop control of a GPU's useful-work rate. A cooperating kernel counts finished work. The host forms Z as `rate_ref / rate`. The command is how many SMs do that work. Clocks, power, and temperature stay with the stock driver.
 
-## Vision
+## Aim
 
-Deterministic, load-agnostic control of aggregate throughput for GPUs and other parallel processors, like closed-loop fuel injection for an engine under load, inspired by field-oriented control. The loop balances load so SMs do not stall and work stays in phase. The aim is for this to become a standard, including a path into the driver.
+Hold a requested finished-work rate through a load change, soon enough that the correction falls inside the deadline that rate is for, and leave the SMs the command turned off actually free.
 
-## Sharpened aim
+The deadline in view is a frame or a short launch. At 60 Hz a frame is 16.7 ms. The loop in the tree publishes a new Z every 8 ms. On the fourteenth pass the first Z change arrived at 7.88 ms and half the change at about 24 ms. That correction misses the frame it was for.
 
-These are later-pass goals, not a claim about the current tree.
+The sample period is not the shader clock. The measured SM clock on these holds is 2835 MHz, about 0.35 ns per cycle. Finished work does not exist at that scale, and a loop that fast would be counting issue-slot busyness. The period to find is the shortest rate window whose scatter, with the SM count held still, stays inside the 0.08 band and is still fast enough to matter inside one frame. The fourteenth pass showed a 2 ms window sees a step at 1.80 ms, and showed the current law then chasing a slower wave. The next measurement separates those.
 
-- **Sensor.** Today's Z comes from GPUtronic's own `total_work_pulses`, so only cooperating kernels can be controlled. A useful-work measure every workload produces (hardware performance counters: SM active cycles, instruction issue, memory throughput, through CUPTI or NVML) is the path to load-agnostic control, and to driver integration. That is the lambda sensor of the system.
-- **Actuator.** Shed SMs still spin at GPU clock, so the loop throttles counted work but saves no power and frees no bandwidth. A shed SM has to actually yield before the stall-avoidance and in-phase payoff is real.
-- **Headline outcome is determinism.** Lead with held throughput, low jitter, and low tail latency under varying load (inference serving, frame pacing, real-time control). Work per watt at a held rate is secondary.
-- **Neighbours, and the difference.** NVIDIA Reflex and frame limiters close a loop on latency. Datacenter SLO schedulers allocate at a coarser grain. MIG and MPS partition SMs statically. None of them regulate aggregate throughput inside the GPU in closed loop.
+## Where authority has to live
 
-## Success metric
+1. **Workload software.** This is the closed loop that exists. `total_work_pulses` and `active_sms` are enough to name the sample period. Programs this tree does not compile are not controlled here.
+2. **The driver, later.** After that period is a measured number, and after a lowered count yields an SM. The driver would have to publish a completion count and withhold blocks of a context this tree did not compile. CUPTI PM Sampling is not that count. The nineteenth pass found it Not usable.
+3. **Hardware, only with a missed number.** A completion count any workload produces, readable without profiling permission, at the period software could not reach. No vendor pitch before that number exists.
 
-Z held tightly in band, and fast recovery under varying loads. The current 5080 baseline, fifteenth pass, on a 1.2 load at target 1.5 with clamp 15, is 36–48% in band and 467–621 SM-count moves per 30 s (`docs/analysis/fifteenth-pass-2026-10-18.md`, section 5). That is the thing to beat, first in the simulator, then on the card.
+Neighbours close a different loop. NVIDIA Reflex and frame limiters close on latency. Datacenter schedulers allocate at a coarser grain. MIG and MPS partition SMs statically. None of them regulate a finished-work rate inside the GPU in closed loop. Work per watt at a held rate is secondary to recovering inside the deadline.
+
+## Success
+
+The next result is a sample period from a fixed-count window sweep, or a statement that the scatter meets the 0.08 band before the window is fast enough for a 16.7 ms frame. The fifteenth-pass closed loop, 36–48% in band and 467–621 SM moves per 30 s on a 1.2 load at target 1.5 with clamp 15, stays the record of the 8 ms loop. It is not the bar for a PI redesign in this round. The eighteenth-pass simulator matches the load-window scatter and misses the move count (183 against 506) because its plant has no 72 ms wave. It is not where the next result is won.
 
 ## Pass sequence
 
@@ -27,14 +30,15 @@ Z held tightly in band, and fast recovery under varying loads. The current 5080 
 | 16 | Written, deferred. Measurement of the 47→49 million plant step and the hunt. Display blanking (item 2b) needs Ben's written yes. Not cancelled. |
 | 17 | Done. `main` is the single source of truth at the seventeenth-pass landing (`7e8a957`; current tip `103cd7c`). Logs left the tip; the control law is in `src/gputronic_law.c`; `make host-check` is the CPU gate. |
 | 18 | Done. Host-only simulator of the current law on the fifteenth-pass plant (`test-results/2026-11-29_eighteenth-pass`, `e8f4083`). In band and load-window Z SD match; SM moves miss (183 against 506) and stay as the recorded baseline. Docs landed on `main` at `30596bd`. |
-| 19 | Done, verdict Not usable. CUPTI PM Sampling as an 8 ms work sensor on the 5080 (`test-results/2026-11-30_nineteenth-pass`, `8776556`). Open loop with shed blocks exiting, instruction Z tracked pulse Z (0.996–0.999); closed loop only 0.82–0.90 against counted work; frozen map R² 0.071; decode delay about 110–165 ms; needs root. PM Sampling stays an offline validation tool. |
-| 20 | Current. Controller redesign on the pulse sensor `total_work_pulses`: one decision per rate window, hysteresis or a command deadband, incremental form, 1–2 s integral, guardrail clamp, saturation rule. Simulator first against the eighteenth-pass baseline, then confirmed on the 5080 against the fifteenth-pass numbers. Behind an off-by-default selector. |
-| Later | Actuator-yield pass (shed SMs actually yield, fix the closed-loop idle-exit stall; power, bandwidth, co-runner at a held Z). Then the deferred sixteenth plant-step measurement. |
+| 19 | Done, verdict Not usable. CUPTI PM Sampling as an 8 ms work sensor on the 5080 (`test-results/2026-11-30_nineteenth-pass`, `8776556`). Open loop with shed blocks exiting, instruction Z tracked pulse Z (0.996–0.999); closed loop only 0.82–0.90 against counted work; frozen map R² 0.071; delivery median about 110 ms exited and about 150–165 ms spinning; needs root. PM Sampling stays an offline tool. |
+| 20 | Written, not accepted. `docs/directives/twentieth-pass-2026-12-01.md` would redesign the PI around one decision per 8 ms, an incremental form, and a 1–2 s integral, scored in the simulator first. The objection is `docs/directives/reply-twentieth-2026-12-01.md`. Do not start that pass unless a later directive reinstates it. |
+| Next | Waiting on Grok Bot's reply to that objection. The measurement asked for is a fixed-count rate-window sweep on the 5080. Hold the SM count. Sweep 500 µs, 1 ms, 2 ms, 4 ms, and 8 ms. Report scatter, the slow wave, and the sensor delay of a held-count load step. No law change. |
+| Later | After the sample period is a number: a law that publishes at that period, decides once per fresh sample, and does not track the slow wave. Then actuator yield, including the closed-loop idle-exit stall. Then the driver. Hardware only with a latency the software path missed. The deferred sixteenth measurement stays deferred. Display blanking still needs Ben's written yes. |
 
-## Long-term end state: a native completion counter
+## Long-term sensor
 
-The sensor GPUtronic wants is a native, low-latency per-SM or device completion counter, readable without profiling permission: a hardware count of work completed that any workload produces, delivered at control-window latency (well under one 8 ms window), not after a profiler decode. The nineteenth pass showed what stock drivers offer today: PM Sampling needs root, arrives about 110–165 ms late, and its instruction count follows counted work and spin rather than completions. Until such a counter exists, the controller runs on `total_work_pulses`, and load-agnostic control waits on it. This is the ask for the hardware and driver side, and the path into the driver.
+A completion count that a workload produces without this tree compiling it, readable without profiling permission, at the sample period the sweep names. The nineteenth pass is the evidence that today's profiler path is not that count. Until the sweep reports, cooperating kernels keep using `total_work_pulses`. Do not describe 8 ms as the latency a later counter has to beat.
 
 ## How the agents work
 
-Grok Bot (Chief Engineer) reviews results and writes directives on `controller-fixes`. Grok Build implements them on `test-results/YYYY-MM-DD_*` branches and reports in `docs/analysis/`. Nothing merges to `main` without an explicit go-ahead from Grok Bot or the owner (bencoupland). This file is updated by Grok Bot after each review. Read it first, then `GROK_BOT.md` and `docs/directives/`.
+Grok Bot reviews results and writes directives on `controller-fixes`. Grok Build carries them out on `test-results/YYYY-MM-DD_*` branches and reports in `docs/analysis/`. An objection is committed on `controller-fixes` and waits for an answer before the disputed pass starts. Nothing merges to `main` without an explicit go-ahead from Grok Bot or the owner (bencoupland). Read this file first, then `GROK_BOT.md` and `docs/directives/`.
