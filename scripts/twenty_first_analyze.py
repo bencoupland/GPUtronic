@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Figures for the twenty-first pass. Definitions are fixed here.
 
-Fixed-count scatter. For each hold, the population standard deviation of
-z_raw over the whole timed section, and the same SD on every non-overlapping
-500 ms block. "Inside the 0.08 band" on one hold means at least 95% of
-samples satisfy |z_raw - median(z_raw)| <= 0.08. A window is inside the band
-only if every hold at that window meets it.
+Fixed-count scatter. The rate state is restarted at the end of calibration,
+and the smoke at 500 us showed z_raw at the ceiling for the first few
+milliseconds. Scored samples are those with t_ms >= 100. The population
+standard deviation is quoted for that span, and again on every
+non-overlapping 500 ms block inside it. The whole-file SD, including the
+restart, is recorded and is not the band test. "Inside the 0.08 band" on
+one hold means at least 95% of scored samples satisfy
+|z_raw - median(z_raw)| <= 0.08. A window is inside the band only if every
+hold at that window meets it.
 
 Autocorrelation. z_raw is taken to a 4 ms grid (last sample in each bin,
 gaps hold the previous value). The coefficient at lag k samples is
@@ -292,7 +296,10 @@ def main():
         if name.startswith("hold-"):
             # hold-r0-w0500-nff or hold-r0-w0500-82
             parts = name.split("-")
-            fig = analyze_hold(rows)
+            scored = [rec for rec in rows if rec["t"] >= 100.0]
+            fig = analyze_hold(scored if scored else rows)
+            fig["whole_sd"] = pstdev([rec["z"] for rec in rows])
+            fig["whole_n"] = len(rows)
             fig.update({
                 "name": name,
                 "repeat": int(parts[1][1:]),
@@ -327,16 +334,16 @@ def main():
     hold_path = os.path.join(root, "hold-figures.csv")
     with open(hold_path, "w", newline="") as f:
         fields = ["name", "repeat", "window", "count_kind", "cluster", "rate_ref", "n_ff",
-                  "hold_n", "counts", "n", "span_ms", "sd", "sd500_n", "sd500_median",
-                  "sd500_min", "sd500_max", "inside", "lag", "ac_lag", "ac48", "ac136",
-                  "ac272", "wave48", "wave136", "win_ms"]
+                  "hold_n", "counts", "n", "span_ms", "sd", "whole_n", "whole_sd",
+                  "sd500_n", "sd500_median", "sd500_min", "sd500_max", "inside", "lag",
+                  "ac_lag", "ac48", "ac136", "ac272", "wave48", "wave136", "win_ms"]
         w = csv.DictWriter(f, fieldnames=fields)
         w.writeheader()
         for h in holds:
             row = dict(h)
             row["counts"] = " ".join(str(c) for c in h["counts"])
-            for k in ("sd", "sd500_median", "sd500_min", "sd500_max", "inside", "ac_lag",
-                      "ac48", "ac136", "ac272", "win_ms"):
+            for k in ("sd", "whole_sd", "sd500_median", "sd500_min", "sd500_max", "inside",
+                      "ac_lag", "ac48", "ac136", "ac272", "win_ms"):
                 row[k] = fmt(h[k])
             row["rate_ref"] = fmt(h["rate_ref"], 1)
             row["n_ff"] = fmt(h["n_ff"], 1)
