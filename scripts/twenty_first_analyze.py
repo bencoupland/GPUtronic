@@ -27,9 +27,12 @@ the maximum z_raw in that 80 ms. If Z does not rise, or the halfway value
 is not reached, the half-change is absent. "In windows" divides the delay
 by the median gap between rate_ema changes on that run.
 
-A window is fast enough for a 16.7 ms frame when the median half-change
-across its rising steps is under 16.7 ms and at least four of the five
-repeats reached a half-change inside 80 ms.
+The fourteenth-pass half-change, halfway to the extreme z_raw in the next
+80 ms, is recorded as half_ms. On a short window that extreme is a noise
+spike, so the frame test does not use it. The settled half-change is
+halfway from the median z_raw in the last 3 s before the step to the
+median in the 20–40 s load hold. A window is fast enough for a 16.7 ms
+frame when that settled median, across the five repeats, is under 16.7 ms.
 
 The recommended period is the shortest window that is inside the band and
 fast enough. If none is, the result is that statement, not a number.
@@ -233,15 +236,44 @@ def analyze_step(rows):
                 break
     counts = sorted(set(rec["sms"] for rec in rows))
     win = ema_gap(rows)
+    # Settled levels. The extreme inside 80 ms is a noise spike when the
+    # window is short (z_raw reached 4 on a 500 us run). The load level is
+    # the median from 20 s to 40 s, inside the 15–45 s scale 1.2 hold and
+    # after the step has had time to fill. The pre-step level is the median
+    # from 12 s to 15 s. Half the change is the first time a 4-sample median
+    # reaches the midpoint. That is the delay quoted for the frame. The
+    # extreme-based half above stays in the table so it can be set beside
+    # the fourteenth pass.
+    pre_zs = [rec["z"] for rec in rows if 12000.0 <= rec["t"] < STEP_T]
+    post_zs = [rec["z"] for rec in rows if 20000.0 <= rec["t"] < 40000.0]
+    pre_med = statistics.median(pre_zs) if pre_zs else float("nan")
+    post_med = statistics.median(post_zs) if post_zs else float("nan")
+    settled_half = None
+    if pre_zs and post_zs and post_med > pre_med:
+        level = pre_med + 0.5 * (post_med - pre_med)
+        buf = []
+        for rec in rows:
+            if rec["t"] <= STEP_T:
+                continue
+            buf.append(rec["z"])
+            if len(buf) > 4:
+                buf.pop(0)
+            if statistics.median(buf) >= level:
+                settled_half = rec["t"] - STEP_T
+                break
     return {
         "pre": pre,
         "first_ms": first,
         "half_ms": half,
         "extreme": extreme,
+        "pre_med": pre_med,
+        "post_med": post_med,
+        "settled_half_ms": settled_half if settled_half is not None else float("nan"),
         "counts": counts,
         "win_ms": win,
         "first_win": (first / win) if first is not None and win and win > 0 else float("nan"),
         "half_win": (half / win) if half is not None and win and win > 0 else float("nan"),
+        "settled_half_win": (settled_half / win) if settled_half is not None and win and win > 0 else float("nan"),
     }
 
 
@@ -353,13 +385,15 @@ def main():
     with open(step_path, "w", newline="") as f:
         fields = ["name", "repeat", "window", "cluster", "rate_ref", "n_ff", "hold_n",
                   "counts", "pre", "extreme", "first_ms", "half_ms", "first_win",
-                  "half_win", "win_ms"]
+                  "half_win", "pre_med", "post_med", "settled_half_ms",
+                  "settled_half_win", "win_ms"]
         w = csv.DictWriter(f, fieldnames=fields)
         w.writeheader()
         for s in steps:
             row = dict(s)
             row["counts"] = " ".join(str(c) for c in s["counts"])
-            for k in ("pre", "extreme", "first_ms", "half_ms", "first_win", "half_win", "win_ms"):
+            for k in ("pre", "extreme", "first_ms", "half_ms", "first_win", "half_win",
+                      "pre_med", "post_med", "settled_half_ms", "settled_half_win", "win_ms"):
                 row[k] = fmt(s[k])
             row["rate_ref"] = fmt(s["rate_ref"], 1)
             row["n_ff"] = fmt(s["n_ff"], 1)
@@ -397,14 +431,16 @@ def main():
         hs = [h for h in holds if h["window"] == win]
         ss = [s for s in steps if s["window"] == win]
         inside = bool(hs) and all(h["inside"] >= INSIDE_FRAC for h in hs)
-        halves = [s["half_ms"] for s in ss if s["half_ms"] is not None]
+        halves = [s["half_ms"] for s in ss if s["half_ms"] is not None and not math.isnan(s["half_ms"])]
+        settled = [s["settled_half_ms"] for s in ss if s["settled_half_ms"] is not None and not math.isnan(s["settled_half_ms"])]
         firsts = [s["first_ms"] for s in ss if s["first_ms"] is not None]
         reached = len(halves)
         half_med = statistics.median(halves) if halves else float("nan")
+        settled_med = statistics.median(settled) if settled else float("nan")
         first_med = statistics.median(firsts) if firsts else float("nan")
-        fast = reached >= 4 and half_med < FRAME_MS
-        print(f"{win:5d} half={fmt(half_med, 2)} first={fmt(first_med, 2)} "
-              f"reached={reached}/{len(ss)} fast={fast} inside={inside}")
+        fast = len(settled) >= 4 and settled_med < FRAME_MS
+        print(f"{win:5d} extreme_half={fmt(half_med, 2)} settled_half={fmt(settled_med, 2)} "
+              f"first={fmt(first_med, 2)} reached={reached}/{len(ss)} fast={fast} inside={inside}")
         if recommend is None and inside and fast:
             recommend = win
     if recommend is None:
