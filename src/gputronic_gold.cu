@@ -176,12 +176,13 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
  * is in the list, or if its physical SM id is in the list.
  * GPUTRONIC_PULSE_LOCAL=1 is a test switch, off by default. Each warp counts
  * pulses in a register. The block leader adds that batch to the mapped pulse
- * counter about once a millisecond. Control-word reads stay every pass.
+ * counter once per GPUTRONIC_PULSE_LOCAL_US (default 1000, floor 50, cap 8000).
+ * Unset keeps 1 ms. Control-word reads stay every pass.
  * GPUTRONIC_CTRL_CACHE=1 is a separate test switch, off by default. The block
  * leader reads the mapped control words, including work_scale_milli, once per
  * GPUTRONIC_CTRL_CACHE_US (default 1000, floor 50) and the block uses that
  * shared copy. Unset, every pass reads the mapped words, and work_scale_milli
- * is still read only while the load flag is set. The pulse batch stays at 1 ms.
+ * is still read only while the load flag is set. The pulse batch keeps its own period.
  * Tensor-on blocks do not take this cache: a barrier there is not uniform.
  * GPUTRONIC_ICLAMP_SMS sets the integral clamp in SMs for one run. Unset
  * keeps the scaled law. GPUTRONIC_RATE_WIN_US sets the rate window in
@@ -371,6 +372,7 @@ __global__ void gold_persistent_kernel(unsigned long long* sm_counters,
                                        int pulse_local,
                                        int ctrl_cache,
                                        unsigned long long ctrl_cache_ns,
+                                       unsigned long long pulse_local_ns,
                                        unsigned int* smid_out,
                                        int idle_exit,
                                        int idle_work,
@@ -626,7 +628,8 @@ __global__ void gold_persistent_kernel(unsigned long long* sm_counters,
             if (tid == 0) {
                 unsigned long long now = gold_globaltimer_ns();
                 s_flush = 0;
-                if (pulse_last == 0ULL || now - pulse_last >= GOLD_PULSE_LOCAL_NS) {
+                unsigned long long batch_ns = pulse_local_ns ? pulse_local_ns : GOLD_PULSE_LOCAL_NS;
+                if (pulse_last == 0ULL || now - pulse_last >= batch_ns) {
                     unsigned int sum = 0;
                     for (int w = 0; w < cuda_warps; w++) sum += s_warp_pulses[w];
                     if (sum) {
@@ -661,6 +664,7 @@ extern "C" void gold_launch_kernel(unsigned long long* sm_counters,
                                    int pulse_local,
                                    int ctrl_cache,
                                    unsigned long long ctrl_cache_ns,
+                                   unsigned long long pulse_local_ns,
                                    unsigned int* smid_out,
                                    int idle_exit,
                                    int idle_work,
@@ -688,7 +692,7 @@ extern "C" void gold_launch_kernel(unsigned long long* sm_counters,
 #define GOLD_LAUNCH(PEAK, ACC) \
     gold_persistent_kernel<PEAK, ACC><<<nblocks, threads, 0, stream>>>( \
         sm_counters, d_ctrl, num_sm, cuda_warps, work_count, accum, accum_sm, accum_bin_ns, \
-        idle_quiet, pass_mask, sm_mask_lo, sm_mask_hi, pulse_local, ctrl_cache, ctrl_cache_ns, \
+        idle_quiet, pass_mask, sm_mask_lo, sm_mask_hi, pulse_local, ctrl_cache, ctrl_cache_ns, pulse_local_ns, \
         smid_out, idle_exit, idle_work, slot_gen, block_base, peak_reps, peak_chains, peak_rounds, work_load)
     if (!peak)
         GOLD_LAUNCH(0, 0);
@@ -798,11 +802,13 @@ struct GPUtronicHandle {
     unsigned int select_pass_mask;
     unsigned long long select_sm_lo;
     unsigned long long select_sm_hi;
-    /* Test only. GPUTRONIC_PULSE_LOCAL=1 batches the mapped pulse atomic. */
+    /* Test only. GPUTRONIC_PULSE_LOCAL=1 batches the mapped pulse atomic.
+     * pulse_local_ns is that period. Default 1 ms. */
     int pulse_local;
+    unsigned long long pulse_local_ns;
     /* Test only. GPUTRONIC_CTRL_CACHE=1 batches the mapped control-word reads,
      * including work_scale_milli. ctrl_cache_ns is that period. Default 1 ms.
-     * The pulse batch stays 1 ms. */
+     * The pulse batch keeps its own period. */
     int ctrl_cache;
     unsigned long long ctrl_cache_ns;
     /* Test only. See gold_apply_test_env. Zero unless that run sets them. */
@@ -1019,7 +1025,7 @@ static void gold_launch_this(GPUtronicHandle* h, int nblocks, int block_base, cu
                        h->cfg.enable_tensor_sensor, h->d_work,
                        h->d_accum, h->accum_sm, h->accum_bin_ns, h->idle_quiet,
                        h->select_pass_mask, h->select_sm_lo, h->select_sm_hi,
-                       h->pulse_local, h->ctrl_cache, h->ctrl_cache_ns, h->d_smid,
+                       h->pulse_local, h->ctrl_cache, h->ctrl_cache_ns, h->pulse_local_ns, h->d_smid,
                        h->idle_exit, h->idle_work, h->d_slot, nblocks, block_base,
                        h->peak_reps > 0 ? h->peak_reps : 1,
                        h->peak_chains > 0 ? h->peak_chains : 1,
@@ -1960,8 +1966,21 @@ int gputronic_start(GPUtronicHandle* h) {
             const char* pl = getenv("GPUTRONIC_PULSE_LOCAL");
             h->pulse_local = (pl && strcmp(pl, "1") == 0) ? 1 : 0;
         }
-        if (h->pulse_local)
-            printf("[PULSE] local count: one mapped atomic per block per 1 ms\n");
+        /* Test only. Unset keeps 1 ms. Floor 50 us, cap 8000 us, so a shorter
+         * publish stays inside one default rate window and cannot fall back to
+         * one mapped atomic per pass. The command cache has its own period. */
+        h->pulse_local_ns = GOLD_PULSE_LOCAL_NS;
+        if (h->pulse_local) {
+            const char* us = getenv("GPUTRONIC_PULSE_LOCAL_US");
+            long v = 1000;
+            if (us && *us) {
+                v = atol(us);
+                if (v < 50) v = 50;
+                if (v > 8000) v = 8000;
+            }
+            h->pulse_local_ns = (unsigned long long)v * 1000ULL;
+            printf("[PULSE] local count: one mapped atomic per block per %ld us\n", v);
+        }
         h->ctrl_cache_ns = GOLD_PULSE_LOCAL_NS;
         {
             const char* cc = getenv("GPUTRONIC_CTRL_CACHE");
@@ -1969,7 +1988,7 @@ int gputronic_start(GPUtronicHandle* h) {
         }
         if (h->ctrl_cache) {
             /* Test only. Default 1 ms. Floor 50 us so a typo cannot hide STOP.
-             * The pulse batch period is still GOLD_PULSE_LOCAL_NS. */
+             * The pulse batch period is pulse_local_ns, not this cache. */
             const char* us = getenv("GPUTRONIC_CTRL_CACHE_US");
             long v = 1000;
             if (us && *us) {
@@ -3160,6 +3179,7 @@ static void usage(const char* argv0) {
     printf("    test only, off by default: GPUTRONIC_IDLE_QUIET=1\n");
     printf("    GPUTRONIC_ACTIVE_PASSES=0,1,3   GPUTRONIC_ACTIVE_SMS=0-11\n");
     printf("    GPUTRONIC_PULSE_LOCAL=1\n");
+    printf("    GPUTRONIC_PULSE_LOCAL_US=1000  # publish period, only with PULSE_LOCAL=1\n");
     printf("    GPUTRONIC_CTRL_CACHE=1\n");
     printf("    GPUTRONIC_CTRL_CACHE_US=1000   # cache period, only with CTRL_CACHE=1\n");
     printf("    GPUTRONIC_RATE_WIN_US=8000     # rate window, us; unset keeps 8 ms\n");
