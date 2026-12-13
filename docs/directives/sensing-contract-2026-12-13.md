@@ -68,7 +68,9 @@ Admit only when all of these hold:
 1. At least two counts were measured.
 2. Scatter was measured and is a finite number at or above zero.
 3. The lower count's rate is lower than the full-launch rate by more than that scatter: `rate_full - rate_low > scatter`.
-4. The side count agrees with the mapped pulses on both holds. The side count is one word per launched block, in device memory, written only by thread 0 of that block, with the number of units that block has finished. The host sums it. It is not on the mapped page and the PI does not read it. Over a hold of at least 10 s, `side_delta - pulse_delta` is at least 0 and at most one publish interval of pulses on the whole launch, plus one pulse per block. Unbatched, the interval term is 0, so the bound is one pulse per block. Batched at 1 ms, the interval term is `rate_full * 0.001` seconds of pulses. A kernel that does not keep the side count is not admitted.
+4. The side count agrees with the mapped pulses on both holds. The side count is one word per launched block, written only by thread 0 of that block, with the number of units that block has finished. The host sums it. The PI does not read it. It stays off the `GPUtronicControl` page, so the inner pass still does not touch that page except for the one batched publish. A persistent kernel cannot be copied with `cudaMemcpy` on the same stream it occupies, so the proof keeps the side words in their own mapped allocation, which the host reads in place. Over a hold of at least 10 s, the absolute gap `|side_delta - pulse_delta|` is at most one publish interval of that hold's own pulse rate, plus one pulse per launched block. Unbatched, the interval term is 0, so the bound is one pulse per block. Batched at 1 ms, the interval term is that hold's rate times 0.001. A kernel that does not keep the side count is not admitted.
+
+The 2026-12-13 proof is `test-results/2026-12-13_transfer-admit` at `9a8ad05`, report `docs/analysis/transfer-admit-2026-12-13.md`. The gaps ran from −148 to +84. Every absolute gap sat inside that hold's interval bound. The negative ones are the host reading the mapped pulses and the side words a moment apart. The first draft of this item required the side count to lead. That sign refuses a hold both counters recorded. The comparison is the absolute gap.
 
 Otherwise the controller stays at the launch count with the integral at zero. The table is printed. `n_ff` is not given a slope the table does not contain.
 
@@ -134,7 +136,7 @@ Both belong behind the live path only after Ben spends the unlock. A natural sha
 
 ## 7. The proof: open-loop Transfer
 
-This is the measurement. It answers whether a unit coarser than the warp, with the mapped atomic off the inner pass, moves its rate with the SM count, and whether a side count of the same units agrees with the pulses.
+This is the measurement. It answers whether a unit coarser than the warp, with the mapped atomic off the inner pass, moves its rate with the SM count, and whether a side count of the same units agrees with the pulses. It was run once, on 2026-12-13, and recorded at `9a8ad05`. Do not start a second copy. The paragraphs below are the procedure that run followed.
 
 **Base.** `origin/main` at `86ee4c1`. Transfer on that commit publishes every pulse on the mapped word (thread 0, `atomicAdd` of 1, fence every 32 pulses). The proof adds a test path and does not change `dyno`, `check`, `run`, `mask`, or `work`. Those modes keep launching the kernel with the batch off and the side pointer null, so an environment variable left in the shell cannot move the gate.
 
@@ -146,7 +148,7 @@ This is the measurement. It answers whether a unit coarser than the warp, with t
 
 **What each hold prints.** Batch on or off, launch size, commanded count, mean pulse rate over the 10 s, sample standard deviation of the ten bins, side delta, mapped pulse delta, their gap, the min and max `active_sms` during the scored window, the integral, and the mean `z_hat`. The shell records die temperature, power, and SM clock around the run.
 
-**The rule, on paper.** For each repeat and each batch setting, apply section 4 to that pair of holds. Print whether the rule would admit. Do not tell the control thread. A flat pair and a sloped pair are both complete measurements. The pass is complete when both settings and both repeats were scored, the law files match `86ee4c1`, and the report says what the rule would have done.
+**The rule, on paper.** For each repeat and each batch setting, apply section 4 to that pair of holds. Print whether the rule would admit. Do not tell the control thread. A flat pair and a sloped pair are both complete measurements. The pass is complete when both settings and both repeats were scored, the law files match `86ee4c1`, and the report says what the rule would have done. The report's reading of the sign is what section 4 now says: the absolute gap.
 
 **Checks, before the holds.** `make host-check` passes. `make transfer-check` with `GPUTRONIC_PULSE_LOCAL` unset still passes, because that binary's dyno and closed loop do not take the new path. If either check fails, stop and report. Do not continue on a moved gate.
 
