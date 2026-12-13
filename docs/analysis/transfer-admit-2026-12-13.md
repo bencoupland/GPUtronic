@@ -76,7 +76,7 @@ Literal rule, which demands a non-negative gap on both holds:
 
 Absolute gap against the same upper bound: all four pairs would admit.
 
-I would change the written test to the absolute gap, using each hold's own rate for the 1 ms term. The sign records which counter the host happened to read second. I would not refuse Transfer for it, and I would not add a second correction inside the tick. The law is unchanged, so this paragraph is the correction, not a new compiled rule.
+The written test should be the absolute gap, using each hold's own rate for the 1 ms term. The sign records which counter the host happened to read second. That correction is `a57b7b5` on `controller-fixes`. It does not change the compiled law, and it does not add a second comparison inside the tick.
 
 ## What the 1 ms batch did here
 
