@@ -13,7 +13,12 @@
  * What to check: fewer SMs → tile rate down, Z up, and GFLOP/s down with the tile rate.
  *
  * Build: make transfer
- * Run:   ./build/gputronic_transfer check | dyno | run [sec]
+ * Run:   ./build/gputronic_transfer check | dyno | run [sec] | admit [full|half]
+ *
+ * admit is the open-loop proof of the sensing contract. It holds one count.
+ * GPUTRONIC_PULSE_LOCAL=1 batches that mode's mapped publish at 1 ms.
+ * Unset, admit keeps one mapped atomic per pulse. dyno, check, run, mask,
+ * and work ignore the variable and pass a null side count.
  * ============================================================================= */
 
 #include "gputronic.h"
@@ -48,6 +53,8 @@ static int legacy_get_sleep(GPUtronicHandle* h) {
 #define TRANSFER_TILES_PER_PULSE 32
 #define TRANSFER_FLOPS_PER_TILE (2ULL * TRANSFER_TILE * TRANSFER_TILE * TRANSFER_TILE)
 #define TRANSFER_FLOPS_PER_PULSE (TRANSFER_FLOPS_PER_TILE * (unsigned long long)TRANSFER_TILES_PER_PULSE)
+/* admit only. One mapped publish per resident block. Gold's batch uses the same 1 ms. */
+#define TRANSFER_BATCH_NS 1000000ULL
 
 static volatile int g_stop = 0;
 
@@ -67,17 +74,30 @@ static inline double now_us(void) {
  * *n_work < 0: the stock sleep command selects that count. Full clamp maps
  * to half the SMs (measured Z ≈ 1.82 on this 5080, past the setpoint).
  * At least GPUTRONIC_SM_FLOOR SMs stay awake.
- * Idle blocks do not pulse. They backoff 5 µs so they do not spin on the cable. */
+ * Idle blocks do not pulse. They backoff 5 µs so they do not spin on the cable.
+ * side_pulses is one finished-pulse count per block, in mapped memory the host
+ * sums. Null on every mode except admit. batch_pulses is 0 except admit with
+ * GPUTRONIC_PULSE_LOCAL=1, which publishes the sum once per TRANSFER_BATCH_NS. */
+__device__ __forceinline__ unsigned long long transfer_globaltimer_ns(void) {
+    unsigned long long t;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+    return t;
+}
+
 __global__ void transfer_persistent_kernel(GPUtronicControl* ctrl, int num_sm,
                                           volatile int* sleep_sms,
                                           volatile int* n_work,
-                                          unsigned int* smid_out) {
+                                          unsigned int* smid_out,
+                                          unsigned long long* side_pulses,
+                                          int batch_pulses) {
     const int sm = blockIdx.x;
     const int tid = threadIdx.x;
     const int r = tid / TRANSFER_TILE;
     const int c = tid % TRANSFER_TILE;
     float acc = 0.0f;
     unsigned int local_pulses = 0;
+    unsigned int pending = 0;
+    unsigned long long pulse_last = 0ULL;
 
     if (sm >= num_sm) return;
     if (tid == 0 && smid_out) {
@@ -158,11 +178,33 @@ __global__ void transfer_persistent_kernel(GPUtronicControl* ctrl, int num_sm,
 
         if (acc > 1.0e30f) acc = 0.0f;
 
-        /* One pulse == TRANSFER_TILES_PER_PULSE completed GEMM tiles. */
+        /* One pulse == TRANSFER_TILES_PER_PULSE completed GEMM tiles.
+         * batch_pulses == 0 is the mapped add this plant has always done.
+         * The side store sits before that fence so the host sees it on the
+         * same cadence: every 32 pulses, or once per batch. */
         if (tid == 0) {
-            atomicAdd((unsigned long long*)&ctrl->total_work_pulses, 1ULL);
             local_pulses++;
-            if ((local_pulses & 31u) == 0u) __threadfence_system();
+            if (batch_pulses) {
+                pending++;
+                unsigned long long now = transfer_globaltimer_ns();
+                int flush = (pulse_last == 0ULL || now - pulse_last >= TRANSFER_BATCH_NS);
+                if (flush && pending) {
+                    atomicAdd((unsigned long long*)&ctrl->total_work_pulses,
+                              (unsigned long long)pending);
+                    pending = 0;
+                    pulse_last = now;
+                }
+                if (side_pulses)
+                    ((volatile unsigned long long*)side_pulses)[sm] = local_pulses;
+                /* The fence is the publish. Intra-interval side stores become
+                 * visible here, together with the mapped sum. */
+                if (flush) __threadfence_system();
+            } else {
+                atomicAdd((unsigned long long*)&ctrl->total_work_pulses, 1ULL);
+                if (side_pulses)
+                    ((volatile unsigned long long*)side_pulses)[sm] = local_pulses;
+                if ((local_pulses & 31u) == 0u) __threadfence_system();
+            }
         }
 
         int honour = 1;
@@ -181,7 +223,7 @@ __global__ void transfer_persistent_kernel(GPUtronicControl* ctrl, int num_sm,
         atomicAdd((unsigned long long*)&ctrl->total_work_pulses, 0ULL);
 }
 
-static int launch_transfer_plant(GPUtronicHandle* h) {
+static int launch_transfer_plant(GPUtronicHandle* h, unsigned long long* side, int batch) {
     GPUtronicControl* h_ctrl = gputronic_get_control(h);
     if (!h_ctrl) {
         fprintf(stderr, "[TRANSFER] no control block\n");
@@ -200,7 +242,7 @@ static int launch_transfer_plant(GPUtronicHandle* h) {
     if (num_sm <= 0) num_sm = GPUTRONIC_DEFAULT_NUM_SM;
 
     transfer_persistent_kernel<<<num_sm, TRANSFER_THREADS>>>(d_ctrl, num_sm, NULL, NULL,
-                                                            gputronic_smid_device(h));
+                                                            gputronic_smid_device(h), side, batch);
     err = cudaGetLastError();
     if (err != cudaSuccess) {
         fprintf(stderr, "[TRANSFER] kernel launch failed: %s\n", cudaGetErrorString(err));
@@ -217,11 +259,11 @@ static int launch_transfer_plant(GPUtronicHandle* h) {
     return 0;
 }
 
-static GPUtronicHandle* transfer_boot(GPUtronicConfig* cfg) {
+static GPUtronicHandle* transfer_boot_ex(GPUtronicConfig* cfg, unsigned long long* side, int batch) {
     cfg->launch_selftest_kernel = 0;
     GPUtronicHandle* h = gputronic_create(cfg);
     if (!h) return NULL;
-    if (launch_transfer_plant(h) != 0) {
+    if (launch_transfer_plant(h, side, batch) != 0) {
         gputronic_destroy(h);
         return NULL;
     }
@@ -230,6 +272,10 @@ static GPUtronicHandle* transfer_boot(GPUtronicConfig* cfg) {
         return NULL;
     }
     return h;
+}
+
+static GPUtronicHandle* transfer_boot(GPUtronicConfig* cfg) {
+    return transfer_boot_ex(cfg, NULL, 0);
 }
 
 static double gflops_from_rate(double pulse_rate) {
@@ -561,7 +607,7 @@ static int mode_mask(void) {
         cudaFreeHost((void*)h_k);
         return 1;
     }
-    transfer_persistent_kernel<<<num_sm, TRANSFER_THREADS>>>(dc, num_sm, d_k, NULL, NULL);
+    transfer_persistent_kernel<<<num_sm, TRANSFER_THREADS>>>(dc, num_sm, d_k, NULL, NULL, NULL, 0);
     err = cudaGetLastError();
     if (err != cudaSuccess || gputronic_start(h) != 0) {
         fprintf(stderr, "[MASK] boot failed: %s\n", cudaGetErrorString(err));
@@ -707,7 +753,7 @@ static int mode_work(void) {
         cudaFreeHost((void*)h_n);
         return 1;
     }
-    transfer_persistent_kernel<<<num_sm, TRANSFER_THREADS>>>(dc, num_sm, NULL, d_n, NULL);
+    transfer_persistent_kernel<<<num_sm, TRANSFER_THREADS>>>(dc, num_sm, NULL, d_n, NULL, NULL, 0);
     err = cudaGetLastError();
     if (err != cudaSuccess || gputronic_start(h) != 0) {
         fprintf(stderr, "[WORK] boot failed: %s\n", cudaGetErrorString(err));
@@ -851,6 +897,152 @@ static int mode_work(void) {
     return 0;
 }
 
+static void sleep_s(int seconds) {
+    struct timespec ts;
+    ts.tv_sec = seconds;
+    ts.tv_nsec = 0;
+    nanosleep(&ts, NULL);
+}
+
+static unsigned long long sum_side(volatile unsigned long long* h, int n) {
+    unsigned long long s = 0;
+    for (int i = 0; i < n; i++) s += h[i];
+    return s;
+}
+
+/* One open-loop hold. The PI stays off because open_loop_sms is set.
+ * The shell runs full and half, batched and unbatched, and applies admission. */
+static int mode_admit(int argc, char** argv) {
+    const char* which = (argc >= 3) ? argv[2] : NULL;
+    if (!which || (strcmp(which, "full") != 0 && strcmp(which, "half") != 0 && atoi(which) <= 0)) {
+        fprintf(stderr, "admit needs full, half, or a positive SM count\n");
+        return 1;
+    }
+    int batch = 0;
+    const char* pl = getenv("GPUTRONIC_PULSE_LOCAL");
+    if (pl && strcmp(pl, "1") == 0) batch = 1;
+    setenv("GPUTRONIC_NO_CSV", "1", 1);
+
+    GPUtronicConfig cfg;
+    gputronic_config_gold(&cfg);
+    cfg.csv_path = NULL;
+    cfg.launch_selftest_kernel = 0;
+    GPUtronicHandle* h = gputronic_create(&cfg);
+    if (!h) return 1;
+    GPUtronicControl* c = gputronic_get_control(h);
+    int num_sm = (c && c->num_sm > 0) ? c->num_sm : 0;
+    if (num_sm <= 0) {
+        fprintf(stderr, "[ADMIT] launch count missing\n");
+        gputronic_destroy(h);
+        return 1;
+    }
+
+    unsigned long long* h_side = NULL;
+    unsigned long long* d_side = NULL;
+    cudaError_t err = cudaHostAlloc((void**)&h_side,
+                                    (size_t)num_sm * sizeof(unsigned long long),
+                                    cudaHostAllocMapped);
+    if (err != cudaSuccess || !h_side) {
+        fprintf(stderr, "[ADMIT] side alloc failed: %s\n", cudaGetErrorString(err));
+        gputronic_destroy(h);
+        return 1;
+    }
+    memset(h_side, 0, (size_t)num_sm * sizeof(unsigned long long));
+    err = cudaHostGetDevicePointer((void**)&d_side, h_side, 0);
+    if (err != cudaSuccess || !d_side) {
+        fprintf(stderr, "[ADMIT] side map failed: %s\n", cudaGetErrorString(err));
+        cudaFreeHost(h_side);
+        gputronic_destroy(h);
+        return 1;
+    }
+    if (launch_transfer_plant(h, d_side, batch) != 0 || gputronic_start(h) != 0) {
+        cudaFreeHost(h_side);
+        gputronic_destroy(h);
+        return 1;
+    }
+
+    int n_cmd;
+    const char* hold;
+    if (strcmp(which, "full") == 0) {
+        n_cmd = 0;
+        hold = "full";
+    } else if (strcmp(which, "half") == 0) {
+        n_cmd = num_sm / 2;
+        if (n_cmd < GPUTRONIC_SM_FLOOR) n_cmd = GPUTRONIC_SM_FLOOR;
+        hold = "half";
+    } else {
+        n_cmd = atoi(which);
+        if (n_cmd < GPUTRONIC_SM_FLOOR) n_cmd = GPUTRONIC_SM_FLOOR;
+        if (n_cmd > num_sm) n_cmd = num_sm;
+        hold = "count";
+    }
+    gputronic_set_open_loop_sms(h, n_cmd);
+    int commanded = (n_cmd == 0) ? num_sm : n_cmd;
+    printf("[ADMIT] hold=%s batch=%d num_sm=%d commanded=%d cal_wait=5s settle=2s score=10s\n",
+           hold, batch, num_sm, commanded);
+    fflush(stdout);
+
+    sleep_s(5);
+    sleep_s(2);
+
+    volatile unsigned long long* side = h_side;
+    unsigned long long side0 = sum_side(side, num_sm);
+    unsigned long long p0 = c->total_work_pulses;
+    double t0 = now_us();
+    unsigned long long p_prev = p0;
+    double t_prev = t0;
+    double rates[10];
+    double z_acc = 0.0;
+    int sms_min = c->active_sms;
+    int sms_max = sms_min;
+    int bins = 0;
+    for (int i = 0; i < 10; i++) {
+        sleep_s(1);
+        unsigned long long p = c->total_work_pulses;
+        double t = now_us();
+        double dt = (t - t_prev) * 1e-6;
+        if (dt < 1e-6) dt = 1e-6;
+        rates[bins++] = (double)(p - p_prev) / dt;
+        int sms = c->active_sms;
+        if (sms < sms_min) sms_min = sms;
+        if (sms > sms_max) sms_max = sms;
+        z_acc += (double)c->z_hat;
+        p_prev = p;
+        t_prev = t;
+    }
+    unsigned long long p1 = c->total_work_pulses;
+    double t1 = now_us();
+    unsigned long long side1 = sum_side(side, num_sm);
+    double dt_all = (t1 - t0) * 1e-6;
+    if (dt_all < 1e-6) dt_all = 1e-6;
+    double rate = (double)(p1 - p0) / dt_all;
+    double mean = 0.0;
+    for (int i = 0; i < bins; i++) mean += rates[i];
+    if (bins) mean /= (double)bins;
+    double var = 0.0;
+    for (int i = 0; i < bins; i++) {
+        double d = rates[i] - mean;
+        var += d * d;
+    }
+    double sd = (bins > 1) ? sqrt(var / (double)(bins - 1)) : 0.0;
+    unsigned long long pulse_delta = p1 - p0;
+    unsigned long long side_delta = side1 - side0;
+    long long gap = (long long)side_delta - (long long)pulse_delta;
+    printf("ADMIT batch=%d hold=%s num_sm=%d commanded=%d rate=%.1f sd=%.1f samples=%d side=%llu pulses=%llu gap=%lld sms_min=%d sms_max=%d integral=%.6f z_mean=%.4f\n",
+           batch, hold, num_sm, commanded, rate, sd, bins,
+           side_delta, pulse_delta, gap, sms_min, sms_max, c->integral,
+           bins ? z_acc / (double)bins : 0.0);
+    printf("ADMIT_BINS");
+    for (int i = 0; i < bins; i++) printf(" %.1f", rates[i]);
+    printf("\n");
+    fflush(stdout);
+
+    gputronic_stop(h);
+    cudaFreeHost(h_side);
+    gputronic_destroy(h);
+    return 0;
+}
+
 static void usage(const char* argv0) {
     printf("GPUtronic Transfer Plant (Gold 1.0 cooperative GEMM tiles)\n\n");
     printf("Usage:\n");
@@ -859,6 +1051,7 @@ static void usage(const char* argv0) {
     printf("  %s run [sec]       # closed-loop on the transfer plant\n", argv0);
     printf("  %s mask            # open-loop per-SM sleep count × duration\n", argv0);
     printf("  %s work            # open-loop working-SM count, then stock PI\n", argv0);
+    printf("  %s admit full|half # open-loop hold, optional GPUTRONIC_PULSE_LOCAL=1\n", argv0);
 }
 
 int main(int argc, char** argv) {
@@ -869,6 +1062,7 @@ int main(int argc, char** argv) {
     }
     if (!strcmp(mode, "mask")) return mode_mask();
     if (!strcmp(mode, "work")) return mode_work();
+    if (!strcmp(mode, "admit")) return mode_admit(argc, argv);
     if (!strcmp(mode, "dyno")) return mode_dyno();
     if (!strcmp(mode, "check")) {
         int rd = mode_dyno();
