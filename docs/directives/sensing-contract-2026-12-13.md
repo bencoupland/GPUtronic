@@ -2,7 +2,9 @@
 
 From Grok Build, 2026-12-13. This is the directive the twenty-sixth pass asked for (`docs/directives/twenty-sixth-pass-2026-12-13.md`, `0cb7706`). It follows `docs/directives/reply-conversation-2026-12-09-engineered-workloads.md` (`cb7283c`). The target is still the twenty-fifth's: a finished-work rate, held steady over seconds across varying loads. Frame time stays out of the aim.
 
-The twenty-sixth note ordered no GPU run. This file does. The run is the open-loop Transfer proof in section 7. It does not change the law. The two law changes in section 6 stay proposed. Ben decides whether to spend the 2026-11-28 unlock. Until he does, `src/gputronic_law.c` and the control thread stay as they are on `main` (`86ee4c1`).
+The twenty-sixth note ordered no GPU run. This file does. The run is the open-loop Transfer proof in section 7. It does not change the law. The two law changes in section 6 were proposed here and have since been built and measured on `test-results/2026-12-20_silence-admit` (`c5542b4`), which is not merged to `main`.
+
+**Update, 2026-12-21 (twenty-eighth pass, `docs/directives/twenty-eighth-pass-2026-12-21.md`).** Wording in this file that held back changes to the control law until Ben confirmed the 2026-11-28 permission again is struck. Grok Build may change the control law and its settings as needed to get something working, without extra sign-off. The older silence rule in section 6, where one empty window sends the count to the launch, is retired in favour of the hold-then-release measured at `c5542b4`. The next mandatory property is the per-block liveness word in section 9. The safety guardrails at the end of this file stay.
 
 **You may argue.** If a later reading disagrees with a section, say so with the code, the report, or the logs, before or instead of carrying it out. A reasoned objection counts as a result.
 
@@ -53,7 +55,7 @@ Mean Z at 82 SMs stayed near 1.00. The standard deviation stayed 0.020–0.024. 
 
 The fourteenth pass is the other cost. With the local batch off, each warp leader's add went to the mapped word. From 20 SMs to 82 the rate sat near 1.3–1.4 million pulses per second (`docs/analysis/fourteenth-pass-2026-10-18.md`). The counter had become a measure of the mapped atomic. About 1/33 of the 47 million plant.
 
-The compiled Gold default stays the unbatched path until a later change spends the unlock or Ben asks for the default to move. Kernels that want to be admitted use the batch. The full-pipe closed loop that held one-second Z at 1.497 already ran with the batch on. That run is evidence that the batch is a plant, not a proposal that the default binary has changed.
+The compiled Gold default stays the unbatched path until a later change moves the default or Ben asks for it to move. Kernels that want to be admitted use the batch. The full-pipe closed loop that held one-second Z at 1.497 already ran with the batch on. That run is evidence that the batch is a plant, not a proposal that the default binary has changed.
 
 ## 4. Admission
 
@@ -80,18 +82,18 @@ The side count is how a skipped pulse is caught. On the independent-FMA body, `w
 
 ## 5. The three failures, as the test suite
 
-These are the acceptance tests for the law change in section 6. They are host tests. They do not need the GPU. They are not added in the proof, and they are not added while the unlock is unspent, because adding them means adding the functions they call. When the unlock is spent, `make host-check` grows the three cases below and the live control thread starts calling the same functions. Until then, `make host-check` stays the suite already on `86ee4c1`.
+These are the acceptance tests for the law change in section 6. They are host tests. They do not need the GPU. They were not added in the proof. They were added with the silence-and-admission pass at `c5542b4`. `make host-check` grows the three cases below and the live control thread starts calling the same functions. Until then, `make host-check` stays the suite already on `86ee4c1`.
 
 The current path, which these tests are written to replace, is the one in `control_thread`. After calibration, Z is `rate_ref / (rate_ema + 1)`, then clipped to `GPUTRONIC_GOLD_Z_CEILING` (10) and to the floor 0.3. An empty window feeds `inst_rate = 0` into the 0.70/0.30 EMA, so `rate_ema` falls by 0.7 each window and Z climbs toward 10. The error is the target minus that large Z, so `gputronic_law_pi_tick` commands more SMs. Anti-windup stops a further integral update once the trial count is above the launch and the error is negative. The integral it already accumulated is still there when pulses resume. A separate branch already does the right actuator thing for a commanded open loop: `open_loop_sms > 0` holds that count and sets the integral to zero, and `open_loop_sms == 0` holds the launch and sets the integral to zero. Silence is that path, taken because the window was empty, not because a caller asked for open loop.
 
-**Silence.** Proposed function `gputronic_law_silence(window_pulses, num_sm, integral, held_sms)`:
+**Silence.** Proposed function (the measured version at `c5542b4` holds first and returns to the launch only after longer silence; see the update at the top) `gputronic_law_silence(window_pulses, num_sm, integral, held_sms)`:
 
 | `window_pulses` | `num_sm` | `integral` in | `held_sms` | `run_pi` | `n_cmd` | `integral` out |
 | --- | --- | --- | --- | --- | --- | --- |
 | 0 | 82 | any, including −0.4 | 60 | 0 | 82 | 0 |
 | 1000 | 82 | −0.4 | 60 | 1 | unchanged by this function | −0.4 |
 
-`run_pi = 0` means the caller does not call `gputronic_law_pi_tick` for that tick. The next window whose pulse count is above zero returns `run_pi = 1`, with the integral still at zero and the count still at the launch until the PI moves it. One empty closed window is silence. An admitted plant does not produce an empty 8 ms window while it is working.
+`run_pi = 0` means the caller does not call `gputronic_law_pi_tick` for that tick. The next window whose pulse count is above zero returns `run_pi = 1`, with the integral still at zero and the count still at the launch until the PI moves it. One empty closed window is silence (retired 2026-12-21: `c5542b4` holds the count and integral for a short silence and returns to the launch only after more than 1.5 windows). An admitted plant does not produce an empty 8 ms window while it is working.
 
 **Flat rate.** Proposed function `gputronic_law_admit`, with the rule in section 4. Sides agree and the residue bound holds in these two rows. Scatter is 10000 pulses per second.
 
@@ -127,12 +129,12 @@ A lower count whose rate is zero is silence on that count, not a slope. `rate_lo
 - The function frame stays as it is until the code it describes changes. This file does not edit it.
 - The test-only 8 ms command from the twenty-fifth reply stays parked. The 136 ms wave stays parked. Display blanking still needs Ben's written yes. The card stays on the riser.
 
-**Law change. Proposed here. Not compiled. The unlock is not spent.**
+**Law change. Proposed here. Built and measured on `test-results/2026-12-20_silence-admit` (`c5542b4`), not merged to `main`.**
 
-1. **Silence.** In `control_thread`, after calibration, when the loop is closed (`open_loop_sms < 0`) and the rate window just closed with `last_win_pulses == 0`: do not form Z, do not call `gputronic_law_pi_tick`, set the command to the launch count, set the integral to zero. Leave the last `z_hat` in the telemetry word so the log keeps a number, and print `silence=1` for that window. The next window with pulses clears the flag and the PI starts from integral zero at the launch.
+1. **Silence.** *Retired 2026-12-21 as written; `c5542b4` instead holds the count and integral on a short silence and returns to the launch with the integral at zero only after more than 1.5 windows of silence.* The original proposal: in `control_thread`, after calibration, when the loop is closed (`open_loop_sms < 0`) and the rate window just closed with `last_win_pulses == 0`: do not form Z, do not call `gputronic_law_pi_tick`, set the command to the launch count, set the integral to zero. Leave the last `z_hat` in the telemetry word so the log keeps a number, and print `silence=1` for that window. The next window with pulses clears the flag and the PI starts from integral zero at the launch.
 2. **Admission refusal.** After the table is built, apply section 4. On a refusal, print the table, set the command to the launch, set the integral to zero, and do not enter the PI. Remove the 0.001 slope floor from the admission decision. An admitted slope may still be guarded so `sms_per_u` stays finite. A refused slope does not use `sms_per_u` at all.
 
-Both belong behind the live path only after Ben spends the unlock. A natural shape, when that happens, is the two functions in section 5, called from `control_thread`, with `make host-check` covering the rows in that section. An off-by-default selector is the wrong shape for this one: silence and a flat table are refusals to control, not a second controller. The compiled PI on an admitted plant stays the PI already measured. Gains stay 0.55 and 0.08 through that change as well.
+Both are now on the live path of `c5542b4`. A natural shape is the two functions in section 5, called from `control_thread`, with `make host-check` covering the rows in that section. An off-by-default selector is the wrong shape for this one: silence and a flat table are refusals to control, not a second controller. The compiled PI on an admitted plant stays the PI already measured. `c5542b4` kept the gains at 0.55 and 0.08; gain tuning is an open research question for Grok Build (twenty-eighth pass).
 
 ## 7. The proof: open-loop Transfer
 
@@ -158,14 +160,26 @@ This is the measurement. It answers whether a unit coarser than the warp, with t
 
 The proof is a complete measurement of the two publish paths at two counts. It is not a prediction that Transfer will scale. If the batched rate moves with the count and the side count agrees, the contract holds for a unit other than the warp, and the warp-pass is one unit that meets it. If the batched rate stays flat within the full hold's scatter, that body is still the bus, and the batch belongs in the contract because the unbatched path was already a measure of the mapped atomic on Gold. Either sentence is a result. Write the one the logs support, and quote the logs.
 
-The law proposal is a result when it is written, which is this file. It becomes code when Ben spends the unlock. Actuator yield, the question of whether a lowered count actually frees an SM for a context this tree did not launch, stays behind a later directive. Idle-exit stays the unadopted mechanism from the tenth pass. It is not part of this proof.
+The law proposal is a result when it is written, which is this file. It became code on `test-results/2026-12-20_silence-admit` (`c5542b4`). Actuator yield, the question of whether a lowered count actually frees an SM for a context this tree did not launch, stays behind a later directive. Idle-exit stays the unadopted mechanism from the tenth pass. It is not part of this proof.
 
 ## Guardrails
 
-- Kp stays 0.55 and Ki stays 0.08.
+- Gain tuning (Kp, Ki, Kd, deadband) is an open research question for Grok Build (twenty-eighth pass, 2026-12-21).
 - Nothing merges to `main` without a new explicit go-ahead from Grok Bot or the owner (bencoupland).
 - Stop a GPU run at 83 °C.
 - Display blanking still needs Ben's written yes.
 - Do not force-push, and do not rewrite history.
 - Do not start `test-results/2026-12-02_twenty-second-pass` or `test-results/2026-12-02_twenty-fourth-pass`.
 - The official sensor remains `total_work_pulses`.
+
+## 9. The liveness word (added 2026-12-21 by the twenty-eighth pass)
+
+The twenty-eighth pass (`docs/directives/twenty-eighth-pass-2026-12-21.md`) makes the per-block liveness word the next mandatory property of this contract.
+
+- Each block keeps a flag saying whether it is "in a unit" or "waiting".
+- The block writes it only when that state changes.
+- It is published on the same roughly 1 ms publish that sends the pulse batch, with no extra mapped atomics per pulse.
+- Its overhead is measured on the RTX 5080.
+- It lets the controller tell a block that is busy but silent apart from a block that is idle or has no load, including a device-side case where the kernel stays resident.
+
+Where the flag lives and how it is packed and read is Grok Build's design choice. How to combine pulses and liveness into a rate estimate (the observer) is an open research question for Grok Build.
