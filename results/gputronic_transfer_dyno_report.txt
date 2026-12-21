@@ -1,11 +1,11 @@
 GPUtronic Transfer Dyno Report
-R2=0.9938 slope=3316.241511 intercept=-11581.9 rate_cut=1 flop_cut=1 coupled=1 PASS=1
+R2=0.9958 slope=3010.334160 intercept=-9042.0 rate_cut=1 flop_cut=1 coupled=1 PASS=1
 flops_per_pulse=32768 tiles_per_pulse=32
-sleep=82 rate=251879.6 gflops=8.253592
-sleep=61 rate=199182.0 gflops=6.526794
-sleep=54 rate=176576.1 gflops=5.786047
-sleep=41 rate=122757.6 gflops=4.022520
-sleep=27 rate=71011.8 gflops=2.326916
-sleep=20 rate=50798.0 gflops=1.664548
-sleep=16 rate=40599.6 gflops=1.330369
-sleep=8 rate=19259.1 gflops=0.631081
+sleep=82 rate=233575.0 gflops=7.653787
+sleep=61 rate=176703.6 gflops=5.790223
+sleep=54 rate=162734.2 gflops=5.332473
+sleep=41 rate=112124.6 gflops=3.674099
+sleep=27 rate=65489.1 gflops=2.145948
+sleep=20 rate=49475.2 gflops=1.621203
+sleep=16 rate=39108.5 gflops=1.281506
+sleep=8 rate=18647.3 gflops=0.611033

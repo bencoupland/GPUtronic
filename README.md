@@ -364,7 +364,7 @@ r_win = (pulses in the window) / (time in the window)
 rate_ema = 0.70 * rate_ema + 0.30 * r_win
 ```
 
-The first sample copies `r_win` straight into `rate_ema`. A rate over one 10 µs tick is not used. On this 5080 one kernel pass is about 300 µs, so a tick is shorter than the work.
+The first sample copies `r_win` straight into `rate_ema`. A rate over one 10 µs tick is not used. On this 5080 one kernel pass is about 300 µs, so a tick is shorter than the work. A closed window with no pulses leaves `rate_ema` unchanged. That window is not mixed in as a rate of zero.
 
 **Code.** `gputronic_law_rate_tick` in `src/gputronic_law.c`, called from `control_thread`. Fields `rate_win_dt`, `rate_win_pulses`, `rate_ema`.
 
@@ -436,6 +436,8 @@ Clamp to 0.3–10. The same form is used for the tensor counter. Before calibrat
 
 **Calculation.** The steps are 3/4, 1/2, and 1/4 of the launch, then the command floor (2). Each step lasts `probe_ms`. The first third is settle. The rate is pulses over the last two-thirds, kept when that interval is longer than 0.02 s. Full width is the reference point, Z = 1. Each other point is `rate_ref / rate`. `gold_build_table` finds the two points around `target_z` and interpolates `n_ff`. `sms_per_u` is one over the slope dZ/dn on that segment, so a controller output of 1 means one unit of Z. If the slope is flatter than 0.001 per SM, it is treated as 0.001. `sms_per_u` is capped at the launch count. If the target is outside the table, `n_ff` pins to the nearest end. `reserve_sms` is then added to `n_ff` and capped at the launch count. That addition is not the OS reserve.
 
+After the table, admission decides whether the PI may run. The full-launch rate and the half-launch probe rate must both be present, the half rate must be positive, and the drop must be larger than the sample standard deviation of the 8 ms window rates collected during the sustain. Otherwise the controller stays at the launch count with the integral at zero. When the Gold self-test stops, it prints the sum of the per-SM counters beside the mapped pulse total. That gap is recorded after the kernel has returned. It does not refuse the loop on this pass.
+
 **Code.** `control_thread` probe block, `gold_build_table`, and `gputronic_law_fit_table` in `src/gputronic_law.c` (called from `gold_fit_table`).
 
 ### Controller [F-10]
@@ -453,7 +455,9 @@ Clamp to 0.3–10. The same form is used for the tensor counter. Before calibrat
 1. Not calibrated, or a table step is running: the count is the calibration command. The integral is 0.
 2. `open_loop_sms > 0`: the count is that value. The integral is 0.
 3. `open_loop_sms == 0`: the count is the full launch. The integral is 0.
-4. Otherwise the PI runs:
+4. Admission refused: the count is the full launch. The integral is 0.
+5. A closed window with no pulses: the count stays where it is and the integral does not change. Z stays at the last estimate. After more than 1.5 windows of empty time, the count goes to the launch and the integral goes to 0. The next window with pulses returns to the PI.
+6. Otherwise the PI runs:
 
 ```
 e = target_z - Z

@@ -766,6 +766,13 @@ struct GPUtronicHandle {
     unsigned long long last_win_pulses; /* pulses in the last closed 8 ms window */
     float last_p_term;               /* Kp*e - Kd*dZ/dt on the last PI tick */
     int calibrated;
+    int admitted;            /* 0 until the table is accepted; refused stays 0 */
+    double sustain_sum;
+    double sustain_sumsq;
+    int sustain_n;
+    double admit_scatter;
+    double empty_s;
+    int silence_state;       /* 0 tracking, 1 hold, 2 stopped */
     double calibrate_until_us;
     double cal_sustain_from_us;
     unsigned long long cal_pulse_mark;
@@ -1006,6 +1013,43 @@ static void gold_build_table(GPUtronicHandle* h) {
     h->sms_per_u = h->spu_s[h->sel];
     printf("[CAL] controller starts on the %s sensor\n", h->sel ? "tensor" : "cuda");
     gold_set_iclamp(h);
+    {
+        double rate_low = 0.0;
+        int half = h->cfg.num_sm / 2;
+        int counts = 1;
+        int i;
+        for (i = 0; i < h->n_probe; i++) {
+            if (h->probe_rate[i] > 0.0) counts++;
+            if (h->probe_n[i] == half) rate_low = h->probe_rate[i];
+        }
+        if (rate_low <= 0.0 && h->n_probe > 0)
+            rate_low = h->probe_rate[h->n_probe - 1];
+        h->admit_scatter = 0.0;
+        int scatter_ok = 0;
+        if (h->sustain_n >= 2) {
+            double mean = h->sustain_sum / (double)h->sustain_n;
+            double var = (h->sustain_sumsq - h->sustain_sum * mean) / (double)(h->sustain_n - 1);
+            if (var < 0.0) var = 0.0;
+            h->admit_scatter = sqrt(var);
+            scatter_ok = 1;
+        }
+        GPUtronicLawAdmit ad;
+        memset(&ad, 0, sizeof ad);
+        ad.counts = counts;
+        ad.rate_full = h->rate_ref;
+        ad.rate_low = rate_low;
+        ad.scatter = h->admit_scatter;
+        ad.scatter_measured = scatter_ok;
+        gputronic_law_admit(&ad);
+        h->admitted = ad.admit;
+        printf("[CAL] admit=%d counts=%d rate_full=%.1f rate_low=%.1f scatter=%.1f windows=%d\n",
+               h->admitted, counts, (double)h->rate_ref, rate_low, h->admit_scatter, h->sustain_n);
+        /* The per-SM counters are device memory. A synchronous copy waits for
+         * the persistent kernel, which stays on the default stream, so the
+         * gap is printed from gputronic_stop after that kernel has returned. */
+        if (!h->admitted)
+            printf("[CAL] admission refused: hold the launch, integral stays 0\n");
+    }
     const char* how = "scaled";
     float sms_req = 0.0f;
     if (gold_iclamp_sms_env(&sms_req)) how = "iclamp_sms";
@@ -1162,6 +1206,8 @@ static void gold_reset_rate_state(GPUtronicHandle* h) {
     h->prev_pulses_t = h->h_ctrl->tensor_work_pulses;
     h->rate_win_pulses_t = 0;
     h->rate_ema_t = 0.0f;
+    h->empty_s = 0.0;
+    h->silence_state = 0;
 }
 
 static void* control_thread(void* arg) {
@@ -1257,6 +1303,7 @@ static void* control_thread(void* arg) {
         unsigned long long pulses_t = h->h_ctrl->tensor_work_pulses;
         unsigned long long dpulse_t = pulses_t - h->prev_pulses_t;
         h->prev_pulses_t = pulses_t;
+        int win_closed = 0;
         {
             GPUtronicLawRate r;
             r.win_pulses = h->rate_win_pulses;
@@ -1266,17 +1313,24 @@ static void* control_thread(void* arg) {
             r.rate_ema = h->rate_ema;
             r.rate_ema_t = h->rate_ema_t;
             r.last_win_pulses = h->last_win_pulses;
-            gputronic_law_rate_tick(&r, dt, dpulse, dpulse_t);
+            win_closed = gputronic_law_rate_tick(&r, dt, dpulse, dpulse_t);
             h->rate_win_pulses = r.win_pulses;
             h->rate_win_pulses_t = r.win_pulses_t;
             h->rate_win_dt = r.win_dt;
             h->rate_ema = r.rate_ema;
             h->rate_ema_t = r.rate_ema_t;
             h->last_win_pulses = r.last_win_pulses;
+            if (win_closed && !h->calibrated && !h->probing && t >= h->cal_sustain_from_us
+                && h->rate_win_s > 0.0) {
+                double inst = (double)h->last_win_pulses / h->rate_win_s;
+                h->sustain_sum += inst;
+                h->sustain_sumsq += inst * inst;
+                h->sustain_n++;
+            }
         }
 
         /* ---- Calibration: reference rate, then table [F-06, F-09] ---- */
-        float z_raw;
+        float z_raw = 1.0f;
         int n_cmd = N;
         if (!h->calibrated) {
             if (!h->cal_marked && t >= h->cal_sustain_from_us) {
@@ -1329,7 +1383,7 @@ static void* control_thread(void* arg) {
                         h->probing = 0;
                         h->calibrated = 1;
                         h->integral = 0.0f;
-                        h->held_sms = (int)(h->n_ff + 0.5f);
+                        h->held_sms = h->admitted ? (int)(h->n_ff + 0.5f) : N;
                         gold_reset_rate_state(h);   /* EMA restarts at the new width */
                         n_cmd = h->held_sms;
                     } else {
@@ -1341,9 +1395,35 @@ static void* control_thread(void* arg) {
                 }
             }
             z_raw = 1.0f; /* nominal during cal and the table probe */
-        } else if (h->rate_ema <= 1.0f) {
+        } else if (h->admitted && h->open_loop_sms < 0) {
+            GPUtronicLawSilence sl;
+            memset(&sl, 0, sizeof sl);
+            sl.window_closed = win_closed;
+            sl.window_pulses = h->last_win_pulses;
+            sl.empty_s = h->empty_s;
+            sl.win_s = h->rate_win_s;
+            sl.silence_after_s = 1.5 * h->rate_win_s;
+            sl.num_sm = N;
+            sl.integral = h->integral;
+            sl.held_sms = h->held_sms;
+            gputronic_law_silence(&sl);
+            h->empty_s = sl.empty_s;
+            if (sl.state != h->silence_state) {
+                printf("[SILENCE] state=%d empty_s=%.3f n=%d integral=%.4f\n",
+                       sl.state, h->empty_s, sl.n_cmd, sl.integral);
+                h->silence_state = sl.state;
+            }
+            if (sl.state != 0) {
+                z_raw = h->z_hat;
+                h->integral = sl.integral;
+                n_cmd = sl.n_cmd;
+            }
+        }
+        if (h->calibrated && h->silence_state != 0 && h->admitted && h->open_loop_sms < 0) {
+            /* Z stays at the held estimate while the window is empty. */
+        } else if (h->calibrated && h->rate_ema <= 1.0f) {
             z_raw = h->z_hat;   /* no window since reset/probe: hold */
-        } else {
+        } else if (h->calibrated) {
             /*
              * Two sensors, one actuator [F-16]. Both Z rise as SMs drop, so
              * the PI runs on the larger one (max selector): the target is met
@@ -1394,7 +1474,7 @@ static void* control_thread(void* arg) {
         if (z_raw < h->cfg.z_floor) z_raw = h->cfg.z_floor;
 
         float z = z_raw;
-        if (h->cfg.enable_kalman && h->calibrated) {
+        if (h->cfg.enable_kalman && h->calibrated && h->silence_state == 0) {
             kalman_update(h, z_raw, dt);
             z = h->z_hat;
             if (z > h->cfg.z_ceiling) z = h->cfg.z_ceiling;
@@ -1414,6 +1494,11 @@ static void* control_thread(void* arg) {
         } else if (h->open_loop_sms == 0) {
             n_cmd = N;
             h->integral = 0.0f;
+        } else if (!h->admitted) {
+            n_cmd = N;
+            h->integral = 0.0f;
+        } else if (h->silence_state != 0) {
+            /* n_cmd and integral were set by the silence path. */
         } else {
             /*
              * Two-sided PI(D) around the starting count [F-10]:
@@ -2053,6 +2138,20 @@ void gputronic_stop(GPUtronicHandle* h) {
     gold_guest_halt(h);
     pthread_join(h->thr, NULL);
     cudaDeviceSynchronize();
+    if (h->d_sm && h->cfg.launch_selftest_kernel && h->h_ctrl) {
+        unsigned long long side[256];
+        int n = h->cfg.num_sm;
+        int i;
+        if (n > 256) n = 256;
+        if (cudaMemcpy(side, h->d_sm, (size_t)n * sizeof(unsigned long long),
+                       cudaMemcpyDeviceToHost) == cudaSuccess) {
+            unsigned long long sum = 0;
+            for (i = 0; i < n; i++) sum += side[i];
+            unsigned long long pulses = h->h_ctrl->total_work_pulses;
+            long long gap = (long long)sum - (long long)pulses;
+            printf("[CAL] side=%llu pulses=%llu gap=%lld\n", sum, pulses, gap);
+        }
+    }
     if (h->idle_exit || h->relaunch) {
         printf("[IDLE] spawns=%u relaunches=%u\n", h->spawn_count, h->relaunch_count);
         if (h->idle_exit && h->h_slot && h->h_smid) {
@@ -2092,9 +2191,9 @@ void gputronic_stop(GPUtronicHandle* h) {
         printf("\n[STATS] loop_iters=%llu pi_ticks=%llu deadband_held=%llu integral_updates=%llu "
                "integral_on_rail=%llu sm_moves=%llu p_only_moves=%llu\n",
                h->st_loop, h->st_ticks, h->st_db_skip, h->st_int_upd, h->st_rail, h->st_moves, h->st_p_only);
-        printf("\n[STATS] samples=%lld mean_Z=%.4f std_Z=%.4f active_sms=%d..%d rows_csv=%lld\n",
+        printf("\n[STATS] samples=%lld mean_Z=%.4f std_Z=%.4f active_sms=%d..%d rows_csv=%lld admit=%d silence=%d\n",
                (long long)h->n_z, mean, sqrt(var), h->min_sms, h->max_sms,
-               (long long)h->csv_rows);
+               (long long)h->csv_rows, h->admitted, h->silence_state);
     }
     h->started = 0;
     printf("[GPUtronic Gold] Stopped cleanly.\n");
@@ -2779,6 +2878,57 @@ static int mode_closedloop_check(int seconds) {
     return (pulses_ok && z_ok && rate_ok && model_ok) ? 0 : 2;
 }
 
+/* Pause the kernel after calibration and record whether silence holds. */
+static int mode_silence(void) {
+    GPUtronicConfig cfg;
+    gputronic_config_gold(&cfg);
+    cfg.target_z = 1.5f;
+    cfg.csv_path = "results/gputronic_gold_silence.csv";
+
+    GPUtronicHandle* h = gputronic_create(&cfg);
+    if (!h) return 1;
+    if (gputronic_start(h) != 0) {
+        gputronic_destroy(h);
+        return 1;
+    }
+
+    usleep(5000000);
+    GPUtronicControl* c = gputronic_get_control(h);
+    printf("[SILENCE] before pause n=%d integral=%.4f z=%.3f pulses=%llu admit_state_printed_above\n",
+           c->active_sms, c->integral, c->z_hat,
+           (unsigned long long)c->total_work_pulses);
+
+    int n_before = c->active_sms;
+    float i_before = c->integral;
+    __sync_fetch_and_or(&c->control_flags, GPUTRONIC_FLAG_PAUSE);
+    usleep(12000);
+    int n_hold = c->active_sms;
+    float i_hold = c->integral;
+    float z_hold = c->z_hat;
+    printf("[SILENCE] hold 12ms n=%d integral=%.4f z=%.3f\n", n_hold, i_hold, z_hold);
+
+    usleep(40000);
+    int n_stop = c->active_sms;
+    float i_stop = c->integral;
+    printf("[SILENCE] stop 52ms n=%d integral=%.4f z=%.3f launch=%d\n",
+           n_stop, i_stop, c->z_hat, h->cfg.num_sm);
+
+    __sync_fetch_and_and(&c->control_flags, ~GPUTRONIC_FLAG_PAUSE);
+    usleep(1000000);
+    printf("[SILENCE] resume n=%d integral=%.4f z=%.3f pulses=%llu\n",
+           c->active_sms, c->integral, c->z_hat,
+           (unsigned long long)c->total_work_pulses);
+
+    int held = (n_hold == n_before) && (fabsf(i_hold - i_before) < 1e-3f);
+    int stopped = (n_stop == h->cfg.num_sm) && (fabsf(i_stop) < 1e-4f);
+    int resumed = c->total_work_pulses > 1000ULL && c->z_hat > 0.3f;
+    printf("[SILENCE] held_sample=%d stopped=%d resumed=%d\n", held, stopped, resumed);
+
+    gputronic_stop(h);
+    gputronic_destroy(h);
+    return (stopped && resumed) ? 0 : 2;
+}
+
 
 #ifndef GPUTRONIC_NO_MAIN
 /* ---- Synthetic load tests T6/T7 and full-width co-run for T8 ---- */
@@ -3152,6 +3302,7 @@ static void usage(const char* argv0) {
     printf("  %s dyno            # open-loop working-SM sweep + R²\n", argv0);
     printf("  %s step            # open-loop SM-count step response\n", argv0);
     printf("  %s check           # dyno + 20s closed-loop gate\n", argv0);
+    printf("  %s silence         # pause after calibration and record the silence path\n", argv0);
     printf("  %s all             # dyno + step + closed-loop\n", argv0);
     printf("  %s loadstep [sec] [scale] [t_on_s] [t_off_s]  # T6: compiled target, load step (default 60 1.2 20 0=hold)\n", argv0);
     printf("  %s bursts [scale] [seed] [reps]              # T7: 2..200 ms bursts (default 1.2 1 5)\n", argv0);
@@ -3195,6 +3346,7 @@ int main(int argc, char** argv) {
 
     if (strcmp(mode, "dyno") == 0) return mode_dyno();
     if (strcmp(mode, "step") == 0) return mode_step();
+    if (strcmp(mode, "silence") == 0) return mode_silence();
     if (strcmp(mode, "check") == 0) {
         int rd = mode_dyno();
         int rc = mode_closedloop_check(20);

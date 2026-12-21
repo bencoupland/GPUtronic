@@ -83,10 +83,47 @@ typedef struct {
     unsigned long long last_win_pulses;
 } GPUtronicLawRate;
 
-/* 1 when the window closed on this tick. */
+/* 1 when the window closed on this tick. An empty window closes and leaves
+ * rate_ema unchanged, so a zero rate is not mixed into the average. */
 int gputronic_law_rate_tick(GPUtronicLawRate* r, float dt,
                             unsigned long long dpulse,
                             unsigned long long dpulse_t);
+
+typedef struct {
+    int window_closed;
+    unsigned long long window_pulses;
+    double empty_s;
+    double win_s;
+    double silence_after_s;
+    int num_sm;
+    float integral;
+    int held_sms;
+    int run_pi;
+    int n_cmd;
+    int state; /* 0 tracking, 1 hold, 2 stopped */
+} GPUtronicLawSilence;
+
+/* Empty windows hold the command and freeze the integral. After
+ * silence_after_s of empty windows the command is the launch and the
+ * integral is 0. A window with pulses clears the empty time. */
+void gputronic_law_silence(GPUtronicLawSilence* s);
+
+typedef struct {
+    int counts;
+    double rate_full;
+    double rate_low;
+    double scatter;
+    int scatter_measured;
+    unsigned long long side;
+    unsigned long long pulses;
+    unsigned long long residue;
+    int side_checked;
+    int admit;
+} GPUtronicLawAdmit;
+
+/* Admit when two counts show a drop larger than the scatter, the lower
+ * rate is positive, and the side count agrees when side_checked is set. */
+void gputronic_law_admit(GPUtronicLawAdmit* a);
 
 #ifdef __cplusplus
 }

@@ -167,6 +167,83 @@ static void test_rate_window(void) {
     expect_bits("ema hold", r.rate_ema, 0x47434fffu);
 }
 
+static void test_empty_window_holds_rate(void) {
+    GPUtronicLawRate r;
+    memset(&r, 0, sizeof r);
+    r.win_s = 0.008;
+    gputronic_law_rate_tick(&r, 0.008f, 400, 0);
+    uint32_t held = bits(r.rate_ema);
+    int closed = gputronic_law_rate_tick(&r, 0.008f, 0, 0);
+    expect_int("empty close", closed, 1);
+    expect_int("empty pulses", (int)r.last_win_pulses, 0);
+    expect_bits("empty ema", r.rate_ema, held);
+}
+
+static void test_silence_hold_then_stop(void) {
+    GPUtronicLawSilence s;
+    memset(&s, 0, sizeof s);
+    s.win_s = 0.008;
+    s.silence_after_s = 0.012;
+    s.num_sm = 82;
+    s.integral = -0.4f;
+    s.held_sms = 60;
+    s.window_closed = 1;
+    s.window_pulses = 0;
+    gputronic_law_silence(&s);
+    expect_int("hold pi", s.run_pi, 0);
+    expect_int("hold n", s.n_cmd, 60);
+    expect_bits("hold i", s.integral, bits(-0.4f));
+    expect_int("hold state", s.state, 1);
+    gputronic_law_silence(&s);
+    expect_int("stop pi", s.run_pi, 0);
+    expect_int("stop n", s.n_cmd, 82);
+    expect_bits("stop i", s.integral, 0x00000000u);
+    expect_int("stop state", s.state, 2);
+    s.window_pulses = 1000;
+    s.held_sms = 82;
+    gputronic_law_silence(&s);
+    expect_int("resume pi", s.run_pi, 1);
+    expect_int("resume state", s.state, 0);
+    expect_bits("resume i", s.integral, 0x00000000u);
+}
+
+static void test_admit_slope_and_side(void) {
+    GPUtronicLawAdmit a;
+    memset(&a, 0, sizeof a);
+    a.counts = 2;
+    a.rate_full = 1000000.0;
+    a.rate_low = 1000000.0;
+    a.scatter = 10000.0;
+    a.scatter_measured = 1;
+    gputronic_law_admit(&a);
+    expect_int("flat", a.admit, 0);
+
+    a.rate_low = 500000.0;
+    gputronic_law_admit(&a);
+    expect_int("slope", a.admit, 1);
+
+    a.counts = 1;
+    gputronic_law_admit(&a);
+    expect_int("one count", a.admit, 0);
+
+    a.counts = 2;
+    a.rate_low = 0.0;
+    gputronic_law_admit(&a);
+    expect_int("low zero", a.admit, 0);
+
+    a.rate_low = 500000.0;
+    a.side_checked = 1;
+    a.side = 1000;
+    a.pulses = 1000;
+    a.residue = 10;
+    gputronic_law_admit(&a);
+    expect_int("side agree", a.admit, 1);
+
+    a.pulses = 500;
+    gputronic_law_admit(&a);
+    expect_int("side skip", a.admit, 0);
+}
+
 static void test_fit_table(void) {
     int probe_n[1] = {41};
     double rates[1] = {50.0}; /* rate_ref 100 -> Z = 2 at 41 SMs */
@@ -200,6 +277,9 @@ int main(void) {
     test_iclamp_scaled();
     test_kalman_moves_toward_measurement();
     test_rate_window();
+    test_empty_window_holds_rate();
+    test_silence_hold_then_stop();
+    test_admit_slope_and_side();
     test_fit_table();
     if (g_fail) {
         fprintf(stderr, "host-check FAIL %d\n", g_fail);
