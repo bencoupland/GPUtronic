@@ -204,6 +204,10 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
 #define GOLD_IDLE_QUIET_NS 1000000ULL
 #define GOLD_PULSE_LOCAL_NS 1000000ULL
 
+/* Test only. GPUTRONIC_UNIT_HOLD_US stretches one Gold unit before its pulse.
+ * Unset, the symbol stays 0 and the kernel does not spin. */
+__device__ unsigned long long g_unit_hold_ns = 0;
+
 __device__ __forceinline__ unsigned long long gold_globaltimer_ns(void) {
     unsigned long long t;
     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
@@ -592,6 +596,13 @@ __global__ void gold_persistent_kernel(unsigned long long* sm_counters,
             if (cuda_only) __syncthreads();
         }
 
+        /* Busy, and the pulse has not been published yet. Off unless the host
+         * set g_unit_hold_ns. Every thread spins so the block stays occupied. */
+        if (g_unit_hold_ns) {
+            unsigned long long t0 = gold_globaltimer_ns();
+            while (gold_globaltimer_ns() - t0 < g_unit_hold_ns) { }
+        }
+
         /* pulse_local is a launch argument, so the branch is the same on every
          * thread. It stays off unless GPUTRONIC_PULSE_LOCAL=1. Tensor-on blocks
          * keep the per-pass mapped atomic: a barrier there would not be uniform. */
@@ -773,6 +784,20 @@ struct GPUtronicHandle {
     double admit_scatter;
     double empty_s;
     int silence_state;       /* 0 tracking, 1 hold, 2 stopped */
+    /* Pulse-gap measurement. Filled by the control thread, printed at stop. */
+    double gap_last_us;
+    double gap_max_us;
+    double gap_tick_us;
+    double gap_max_tick_us;
+    unsigned long long gap_windows;
+    unsigned long long gap_empty;
+    unsigned long long gap_empty_run;
+    unsigned long long gap_empty_run_max;
+    /* Test only. Hold applied after calibration, so admission sees the normal plant. */
+    unsigned long long unit_hold_after_ns;
+    int unit_hold_after_armed;
+    cudaStream_t hold_stream;
+    int hold_stream_on;
     double calibrate_until_us;
     double cal_sustain_from_us;
     unsigned long long cal_pulse_mark;
@@ -1298,6 +1323,19 @@ static void* control_thread(void* arg) {
         unsigned long long pulses = h->h_ctrl->total_work_pulses;
         unsigned long long dpulse = pulses - h->prev_pulses;
         h->prev_pulses = pulses;
+        if (h->calibrated) {
+            if (h->gap_tick_us > 0.0) {
+                double tick_gap = t - h->gap_tick_us;
+                if (tick_gap > h->gap_max_tick_us) h->gap_max_tick_us = tick_gap;
+            }
+            h->gap_tick_us = t;
+            if (h->gap_last_us <= 0.0) h->gap_last_us = t;
+            if (dpulse > 0ULL) {
+                double gap = t - h->gap_last_us;
+                if (gap > h->gap_max_us) h->gap_max_us = gap;
+                h->gap_last_us = t;
+            }
+        }
 
         /* Rate over the window, not one 10 µs tick [F-05]. Unset keeps 8 ms. */
         unsigned long long pulses_t = h->h_ctrl->tensor_work_pulses;
@@ -1320,6 +1358,17 @@ static void* control_thread(void* arg) {
             h->rate_ema = r.rate_ema;
             h->rate_ema_t = r.rate_ema_t;
             h->last_win_pulses = r.last_win_pulses;
+            if (win_closed && h->calibrated) {
+                h->gap_windows++;
+                if (h->last_win_pulses == 0ULL) {
+                    h->gap_empty++;
+                    h->gap_empty_run++;
+                    if (h->gap_empty_run > h->gap_empty_run_max)
+                        h->gap_empty_run_max = h->gap_empty_run;
+                } else {
+                    h->gap_empty_run = 0;
+                }
+            }
             if (win_closed && !h->calibrated && !h->probing && t >= h->cal_sustain_from_us
                 && h->rate_win_s > 0.0) {
                 double inst = (double)h->last_win_pulses / h->rate_win_s;
@@ -1395,7 +1444,25 @@ static void* control_thread(void* arg) {
                 }
             }
             z_raw = 1.0f; /* nominal during cal and the table probe */
-        } else if (h->admitted && h->open_loop_sms < 0) {
+        }
+        if (h->calibrated && h->admitted && h->unit_hold_after_ns && !h->unit_hold_after_armed) {
+            /* Async copy on a non-blocking stream. A synchronous symbol write
+             * waits for the persistent kernel, which stays on the default stream. */
+            cudaError_t hold_err = cudaMemcpyToSymbolAsync(
+                g_unit_hold_ns, &h->unit_hold_after_ns, sizeof h->unit_hold_after_ns,
+                0, cudaMemcpyHostToDevice, h->hold_stream);
+            if (hold_err == cudaSuccess)
+                hold_err = cudaStreamSynchronize(h->hold_stream);
+            if (hold_err != cudaSuccess) {
+                fprintf(stderr, "[UNIT] hold after calibration failed: %s\n",
+                        cudaGetErrorString(hold_err));
+            } else {
+                printf("[UNIT] hold %llu us after calibration; test only\n",
+                       (unsigned long long)(h->unit_hold_after_ns / 1000ULL));
+            }
+            h->unit_hold_after_armed = 1;
+        }
+        if (h->calibrated && h->admitted && h->open_loop_sms < 0) {
             GPUtronicLawSilence sl;
             memset(&sl, 0, sizeof sl);
             sl.window_closed = win_closed;
@@ -2042,6 +2109,34 @@ int gputronic_start(GPUtronicHandle* h) {
         }
         gold_parse_select(h);
         {
+            unsigned long long hold_ns = 0;
+            const char* hold = getenv("GPUTRONIC_UNIT_HOLD_US");
+            if (hold && *hold) {
+                long us = atol(hold);
+                if (us > 0) hold_ns = (unsigned long long)us * 1000ULL;
+            }
+            if (cudaMemcpyToSymbol(g_unit_hold_ns, &hold_ns, sizeof hold_ns) != cudaSuccess)
+                fprintf(stderr, "[UNIT] hold symbol write failed\n");
+            else if (hold_ns)
+                printf("[UNIT] hold %llu us before each pulse; test only\n",
+                       (unsigned long long)(hold_ns / 1000ULL));
+        }
+        {
+            const char* hold = getenv("GPUTRONIC_UNIT_HOLD_AFTER_CAL_US");
+            if (hold && *hold) {
+                long us = atol(hold);
+                if (us > 0) h->unit_hold_after_ns = (unsigned long long)us * 1000ULL;
+            }
+            if (h->unit_hold_after_ns) {
+                if (cudaStreamCreateWithFlags(&h->hold_stream, cudaStreamNonBlocking) == cudaSuccess)
+                    h->hold_stream_on = 1;
+                else {
+                    fprintf(stderr, "[UNIT] hold stream failed; after-cal hold stays off\n");
+                    h->unit_hold_after_ns = 0;
+                }
+            }
+        }
+        {
             const char* pl = getenv("GPUTRONIC_PULSE_LOCAL");
             h->pulse_local = (pl && strcmp(pl, "1") == 0) ? 1 : 0;
         }
@@ -2138,6 +2233,11 @@ void gputronic_stop(GPUtronicHandle* h) {
     gold_guest_halt(h);
     pthread_join(h->thr, NULL);
     cudaDeviceSynchronize();
+    if (h->gap_windows > 0ULL) {
+        printf("[GAP] windows=%llu empty=%llu empty_run_max=%llu max_gap_us=%.0f max_tick_us=%.0f silence=%d\n",
+               h->gap_windows, h->gap_empty, h->gap_empty_run_max,
+               h->gap_max_us, h->gap_max_tick_us, h->silence_state);
+    }
     if (h->d_sm && h->cfg.launch_selftest_kernel && h->h_ctrl) {
         unsigned long long side[256];
         int n = h->cfg.num_sm;
@@ -2211,6 +2311,7 @@ void gputronic_destroy(GPUtronicHandle* h) {
     if (h->h_guest_mark) cudaFreeHost(h->h_guest_mark);
     if (h->side_on) cudaStreamDestroy(h->side_stream);
     if (h->kstream_on) cudaStreamDestroy(h->kstream);
+    if (h->hold_stream_on) cudaStreamDestroy(h->hold_stream);
     if (h->h_slot) cudaFreeHost(h->h_slot);
     if (h->d_sm) cudaFree(h->d_sm);
     if (h->h_smid) cudaFreeHost(h->h_smid);

@@ -1,1 +1,1 @@
-pulses=8275688 z=1.4416 z_mean=1.4517 rate=346640.9 active_sms=51 tach=1 track=1 fr_rate=498338.3 cl_rate=346092.2 useful_drop=1 PASS=1
+pulses=8887110 z=1.4976 z_mean=1.4503 rate=356622.4 active_sms=51 tach=1 track=1 fr_rate=532264.3 cl_rate=371880.9 useful_drop=1 PASS=1
