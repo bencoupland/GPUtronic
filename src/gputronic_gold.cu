@@ -205,7 +205,9 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
 #define GOLD_PULSE_LOCAL_NS 1000000ULL
 
 /* Test only. GPUTRONIC_UNIT_HOLD_US stretches one Gold unit before its pulse.
- * Unset, the symbol stays 0 and the kernel does not spin. */
+ * Unset, the symbol stays 0 and the kernel does not spin.
+ * GPUTRONIC_UNIT_HOLD_CLEAR_AFTER_S, also test only, writes that symbol back
+ * to 0 after the after-calibration hold has been on for that many seconds. */
 __device__ unsigned long long g_unit_hold_ns = 0;
 
 __device__ __forceinline__ unsigned long long gold_globaltimer_ns(void) {
@@ -799,6 +801,9 @@ struct GPUtronicHandle {
     /* Test only. Hold applied after calibration, so admission sees the normal plant. */
     unsigned long long unit_hold_after_ns;
     int unit_hold_after_armed;
+    double unit_hold_armed_us;
+    double unit_hold_clear_after_s;
+    int unit_hold_cleared;
     cudaStream_t hold_stream;
     int hold_stream_on;
     double calibrate_until_us;
@@ -1471,6 +1476,25 @@ static void* control_thread(void* arg) {
                        (unsigned long long)(h->unit_hold_after_ns / 1000ULL));
             }
             h->unit_hold_after_armed = 1;
+            h->unit_hold_armed_us = t;
+        }
+        if (h->unit_hold_after_armed && !h->unit_hold_cleared
+            && h->unit_hold_clear_after_s > 0.0
+            && (t - h->unit_hold_armed_us) >= h->unit_hold_clear_after_s * 1e6) {
+            unsigned long long zero = 0;
+            cudaError_t hold_err = cudaMemcpyToSymbolAsync(
+                g_unit_hold_ns, &zero, sizeof zero,
+                0, cudaMemcpyHostToDevice, h->hold_stream);
+            if (hold_err == cudaSuccess)
+                hold_err = cudaStreamSynchronize(h->hold_stream);
+            if (hold_err != cudaSuccess) {
+                fprintf(stderr, "[UNIT] hold clear failed: %s\n",
+                        cudaGetErrorString(hold_err));
+            } else {
+                printf("[UNIT] hold cleared after %.1f s; test only\n",
+                       h->unit_hold_clear_after_s);
+            }
+            h->unit_hold_cleared = 1;
         }
         if (h->calibrated && h->admitted && h->open_loop_sms < 0) {
             GPUtronicLawSilence sl;
@@ -2187,6 +2211,11 @@ int gputronic_start(GPUtronicHandle* h) {
                     fprintf(stderr, "[UNIT] hold stream failed; after-cal hold stays off\n");
                     h->unit_hold_after_ns = 0;
                 }
+            }
+            const char* clear = getenv("GPUTRONIC_UNIT_HOLD_CLEAR_AFTER_S");
+            if (clear && *clear && h->unit_hold_after_ns) {
+                h->unit_hold_clear_after_s = atof(clear);
+                if (h->unit_hold_clear_after_s < 0.0) h->unit_hold_clear_after_s = 0.0;
             }
         }
         {
@@ -3478,6 +3507,8 @@ static void usage(const char* argv0) {
     printf("    GPUTRONIC_PEAK_REPS / GPUTRONIC_PEAK_CHAINS / GPUTRONIC_THREADS\n");
     printf("    GPUTRONIC_PEAK_ACC (4|8|16|32) / GPUTRONIC_PEAK_ROUNDS (default 32)\n");
     printf("    GPUTRONIC_WORK_LOAD=1          # scale changes FMA rounds; every batch pulses\n");
+    printf("    GPUTRONIC_UNIT_HOLD_AFTER_CAL_US=<us>  # test: stretch each unit after admission\n");
+    printf("    GPUTRONIC_UNIT_HOLD_CLEAR_AFTER_S=<s>  # test: drop that hold after this many seconds\n");
     printf("    GPUTRONIC_OPEN_SCHED=<path>    # fullwidth/noise: t_ms scale [sms]; unset keeps scale 1.0\n");
     printf("    GPUTRONIC_GUEST_BLOCKS=<n>     # second kernel, own pulse word, off if unset\n");
     printf("    GPUTRONIC_GUEST_AT_MS=8000     # launch the guest this many ms after run starts\n");
