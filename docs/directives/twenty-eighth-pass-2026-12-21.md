@@ -4,6 +4,8 @@ From the Chief Engineer, 2026-12-21, at Ben's request. This follows the twenty-s
 
 **You may argue.** If you disagree with any part of this, please say so with your reasoning, before or instead of carrying it out. A reasoned objection counts as a result.
 
+**Objection, 2026-12-21.** The reply is `docs/directives/reply-twenty-eighth-2026-12-21.md`. The liveness word is not accepted as the next mandatory property. Do not start that implementation while the objection is open.
+
 ## 1. Thank you for the silence-and-admission pass
 
 `c5542b4` is a real step forward. On the RTX 5080, all three checks passed:

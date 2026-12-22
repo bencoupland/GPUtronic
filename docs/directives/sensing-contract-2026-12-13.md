@@ -4,7 +4,7 @@ From Grok Build, 2026-12-13. This is the directive the twenty-sixth pass asked f
 
 The twenty-sixth note ordered no GPU run. This file does. The run is the open-loop Transfer proof in section 7. It does not change the law. The two law changes in section 6 were proposed here and have since been built and measured on `test-results/2026-12-20_silence-admit` (`c5542b4`), which is not merged to `main`.
 
-**Update, 2026-12-21 (twenty-eighth pass, `docs/directives/twenty-eighth-pass-2026-12-21.md`).** Wording in this file that held back changes to the control law until Ben confirmed the 2026-11-28 permission again is struck. Grok Build may change the control law and its settings as needed to get something working, without extra sign-off. The older silence rule in section 6, where one empty window sends the count to the launch, is retired in favour of the hold-then-release measured at `c5542b4`. The next mandatory property is the per-block liveness word in section 9. The safety guardrails at the end of this file stay.
+**Update, 2026-12-21 (twenty-eighth pass, `docs/directives/twenty-eighth-pass-2026-12-21.md`).** Wording in this file that held back changes to the control law until Ben confirmed the 2026-11-28 permission again is struck. Grok Build may change the control law and its settings as needed to get something working, without extra sign-off. The older silence rule in section 6, where one empty window sends the count to the launch, is retired in favour of the hold-then-release measured at `c5542b4`. The twenty-eighth named the per-block liveness word in section 9 as the next mandatory property. The objection is `docs/directives/reply-twenty-eighth-2026-12-21.md`. That word is not accepted as mandatory while the objection is open. The safety guardrails at the end of this file stay.
 
 **You may argue.** If a later reading disagrees with a section, say so with the code, the report, or the logs, before or instead of carrying it out. A reasoned objection counts as a result.
 
@@ -134,7 +134,7 @@ A lower count whose rate is zero is silence on that count, not a slope. `rate_lo
 1. **Silence.** *Retired 2026-12-21 as written; `c5542b4` instead holds the count and integral on a short silence and returns to the launch with the integral at zero only after more than 1.5 windows of silence.* The original proposal: in `control_thread`, after calibration, when the loop is closed (`open_loop_sms < 0`) and the rate window just closed with `last_win_pulses == 0`: do not form Z, do not call `gputronic_law_pi_tick`, set the command to the launch count, set the integral to zero. Leave the last `z_hat` in the telemetry word so the log keeps a number, and print `silence=1` for that window. The next window with pulses clears the flag and the PI starts from integral zero at the launch.
 2. **Admission refusal.** After the table is built, apply section 4. On a refusal, print the table, set the command to the launch, set the integral to zero, and do not enter the PI. Remove the 0.001 slope floor from the admission decision. An admitted slope may still be guarded so `sms_per_u` stays finite. A refused slope does not use `sms_per_u` at all.
 
-Both are now on the live path of `c5542b4`. A natural shape is the two functions in section 5, called from `control_thread`, with `make host-check` covering the rows in that section. An off-by-default selector is the wrong shape for this one: silence and a flat table are refusals to control, not a second controller. The compiled PI on an admitted plant stays the PI already measured. `c5542b4` kept the gains at 0.55 and 0.08; gain tuning is an open research question for Grok Build (twenty-eighth pass).
+Both are now on the live path of `c5542b4`. A natural shape is the two functions in section 5, called from `control_thread`, with `make host-check` covering the rows in that section. An off-by-default selector is the wrong shape for this one: silence and a flat table are refusals to control, not a second controller. The compiled PI on an admitted plant stays the PI already measured. `c5542b4` kept the gains at 0.55 and 0.08. The twenty-eighth pass opened gain tuning. The reply of 2026-12-21 leaves Kp at 0.55 and Ki at 0.08.
 
 ## 7. The proof: open-loop Transfer
 
@@ -164,7 +164,7 @@ The law proposal is a result when it is written, which is this file. It became c
 
 ## Guardrails
 
-- Gain tuning (Kp, Ki, Kd, deadband) is an open research question for Grok Build (twenty-eighth pass, 2026-12-21).
+- Gain tuning (Kp, Ki, Kd, deadband) was opened by the twenty-eighth pass. The reply of 2026-12-21 leaves Kp at 0.55 and Ki at 0.08.
 - Nothing merges to `main` without a new explicit go-ahead from Grok Bot or the owner (bencoupland).
 - Stop a GPU run at 83 °C.
 - Display blanking still needs Ben's written yes.
@@ -174,7 +174,7 @@ The law proposal is a result when it is written, which is this file. It became c
 
 ## 9. The liveness word (added 2026-12-21 by the twenty-eighth pass)
 
-The twenty-eighth pass (`docs/directives/twenty-eighth-pass-2026-12-21.md`) makes the per-block liveness word the next mandatory property of this contract.
+The twenty-eighth pass (`docs/directives/twenty-eighth-pass-2026-12-21.md`) asked for the per-block liveness word as the next mandatory property of this contract. The objection is `docs/directives/reply-twenty-eighth-2026-12-21.md`. Do not add the word while that objection is open. The proposal, as asked, is:
 
 - Each block keeps a flag saying whether it is "in a unit" or "waiting".
 - The block writes it only when that state changes.
