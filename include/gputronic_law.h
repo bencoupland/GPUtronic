@@ -83,10 +83,66 @@ typedef struct {
     unsigned long long last_win_pulses;
 } GPUtronicLawRate;
 
-/* 1 when the window closed on this tick. */
+/* 1 when the window closed on this tick. An empty window closes and leaves
+ * rate_ema unchanged, so a zero rate is not mixed into the average. */
 int gputronic_law_rate_tick(GPUtronicLawRate* r, float dt,
                             unsigned long long dpulse,
                             unsigned long long dpulse_t);
+
+typedef struct {
+    int pulsed;              /* 1 when this tick saw the pulse total rise */
+    double gap_s;            /* time since the last pulse increase; on a pulse, the gap that just ended */
+    double gap_tail_s;       /* longest completed gap since admission */
+    double hold_after_s;     /* hold once the gap passes this; 0 uses 2 ms */
+    double silence_after_s;  /* release floor; 0 uses 40 ms */
+    int num_sm;
+    float integral;
+    int held_sms;
+    int run_pi;
+    int n_cmd;
+    int state; /* 0 tracking, 1 hold, 2 stopped */
+} GPUtronicLawSilence;
+
+/* A tick with no pulse does not run the PI. A gap past hold_after_s
+ * enters the hold. The learned gap does not delay that hold. Release
+ * waits until the gap is past silence_after_s and past the longest gap
+ * already seen, so a unit still finishing is not called silence. A pulse
+ * clears the hold. The hold does not wait for a window. */
+void gputronic_law_silence(GPUtronicLawSilence* s);
+
+typedef struct {
+    int pulsing;         /* 1 when pulses are still arriving */
+    int silence_state;   /* plant change is ignored while silence holds */
+    int at_launch;       /* 1 when the command is already the full launch */
+    float rate_ema;
+    float rate_ref;
+    double low_s;        /* time the rate has stayed collapsed */
+    double dt;
+    double plant_after_s; /* 0 uses 0.25 s */
+    int change;          /* 1 when the collapsed rate has lasted plant_after_s */
+} GPUtronicLawPlant;
+
+/* After admission, a rate that stays below one quarter of rate_ref, while
+ * pulses continue and the count is already the launch, is a plant change.
+ * Silence is a separate path and does not count as a plant change. */
+void gputronic_law_plant(GPUtronicLawPlant* p);
+
+typedef struct {
+    int counts;
+    double rate_full;
+    double rate_low;
+    double scatter;
+    int scatter_measured;
+    unsigned long long side;
+    unsigned long long pulses;
+    unsigned long long residue;
+    int side_checked;
+    int admit;
+} GPUtronicLawAdmit;
+
+/* Admit when two counts show a drop larger than the scatter, the lower
+ * rate is positive, and the side count agrees when side_checked is set. */
+void gputronic_law_admit(GPUtronicLawAdmit* a);
 
 #ifdef __cplusplus
 }

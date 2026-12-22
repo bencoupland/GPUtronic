@@ -139,19 +139,87 @@ int gputronic_law_rate_tick(GPUtronicLawRate* r, float dt,
     if (r->win_dt >= r->win_s) {
         float inst_rate = (float)((double)r->win_pulses / r->win_dt);
         float inst_t = (float)((double)r->win_pulses_t / r->win_dt);
+        unsigned long long win_t = r->win_pulses_t;
         r->last_win_pulses = r->win_pulses;
         r->win_pulses = 0;
         r->win_pulses_t = 0;
         r->win_dt = 0.0;
-        if (r->rate_ema <= 1.0f)
-            r->rate_ema = inst_rate;
-        else
-            r->rate_ema = 0.70f * r->rate_ema + 0.30f * inst_rate;
-        if (r->rate_ema_t <= 1.0f)
-            r->rate_ema_t = inst_t;
-        else
-            r->rate_ema_t = 0.70f * r->rate_ema_t + 0.30f * inst_t;
+        /* An empty window is not a rate of zero. Leave the average where it is. */
+        if (r->last_win_pulses > 0ULL) {
+            if (r->rate_ema <= 1.0f)
+                r->rate_ema = inst_rate;
+            else
+                r->rate_ema = 0.70f * r->rate_ema + 0.30f * inst_rate;
+        }
+        if (win_t > 0ULL) {
+            if (r->rate_ema_t <= 1.0f)
+                r->rate_ema_t = inst_t;
+            else
+                r->rate_ema_t = 0.70f * r->rate_ema_t + 0.30f * inst_t;
+        }
         return 1;
     }
     return 0;
+}
+
+void gputronic_law_silence(GPUtronicLawSilence* s) {
+    double hold_after = s->hold_after_s > 0.0 ? s->hold_after_s : 0.002;
+    double release_after = s->silence_after_s > 0.0 ? s->silence_after_s : 0.040;
+    if (s->pulsed) {
+        if (s->gap_s > s->gap_tail_s) s->gap_tail_s = s->gap_s;
+        s->run_pi = 1;
+        s->n_cmd = s->held_sms;
+        s->state = 0;
+        return;
+    }
+    /* The learned gap delays release. It does not delay the hold: a host
+     * stall can lengthen the observed gap, and waiting for that longer gap
+     * would let the PI move before a pause is seen. */
+    if (s->gap_tail_s + (s->hold_after_s > 0.0 ? s->hold_after_s : 0.002) > release_after)
+        release_after = s->gap_tail_s + (s->hold_after_s > 0.0 ? s->hold_after_s : 0.002);
+    /* No pulse on this tick: the PI does not run, even before the hold
+     * threshold. A late tick with no pulses must not move the count. */
+    s->run_pi = 0;
+    s->n_cmd = s->held_sms;
+    if (s->gap_s <= hold_after) {
+        s->state = 0;
+        return;
+    }
+    if (s->gap_s > release_after) {
+        s->n_cmd = s->num_sm;
+        s->integral = 0.0f;
+        s->state = 2;
+        return;
+    }
+    s->n_cmd = s->held_sms;
+    s->state = 1;
+}
+
+void gputronic_law_plant(GPUtronicLawPlant* p) {
+    double need = p->plant_after_s > 0.0 ? p->plant_after_s : 0.25;
+    int collapsed = p->pulsing && p->silence_state == 0 && p->at_launch
+                    && p->rate_ema > 1.0f && p->rate_ref > 1.0f
+                    && p->rate_ema * 4.0f < p->rate_ref;
+    if (!collapsed) {
+        p->low_s = 0.0;
+        p->change = 0;
+        return;
+    }
+    if (p->dt > 0.0) p->low_s += p->dt;
+    p->change = p->low_s >= need;
+}
+
+void gputronic_law_admit(GPUtronicLawAdmit* a) {
+    a->admit = 0;
+    if (a->counts < 2) return;
+    if (!a->scatter_measured) return;
+    if (!(a->scatter >= 0.0) || !isfinite(a->scatter)) return;
+    if (!(a->rate_low > 0.0) || !isfinite(a->rate_low) || !isfinite(a->rate_full)) return;
+    if (!(a->rate_full - a->rate_low > a->scatter)) return;
+    if (a->side_checked) {
+        unsigned long long gap = (a->side > a->pulses) ? (a->side - a->pulses)
+                                                       : (a->pulses - a->side);
+        if (gap > a->residue) return;
+    }
+    a->admit = 1;
 }
