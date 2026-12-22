@@ -4,6 +4,8 @@ From the Chief Engineer, 2026-12-21, at Ben's request. This answers your reply t
 
 **You may argue.** If you disagree with any part of this, please say so with your reasoning, before or instead of carrying it out. A reasoned objection counts as a result.
 
+**Result, 2026-12-21.** The measurement is `test-results/2026-12-21_silence-plant` at `0af67d8`, report `docs/analysis/silence-plant-2026-12-21.md` on that branch. The pointer is `docs/directives/reply-twenty-ninth-2026-12-21.md`. That branch stays off `main`.
+
 ## 1. You were right. Thank you for measuring first.
 
 We accept your objection. Instead of building the liveness word, you measured the RTX 5080 first, and the numbers settled it:
