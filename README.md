@@ -1,14 +1,62 @@
 # GPUtronic
 
-Cruise control for a parallel processor. The GPU counts its own finished work, and a PI loop decides how many SMs run, above the driver and below the workload.
+**Closed-loop deterministic control for parallel processors.**
+
+GPUtronic is a real-time feedback loop for a GPU. A cooperating kernel reports the work it has actually finished. The loop measures that rate at the silicon's native timescale, holds a requested work rate steady over seconds, and regulates how many compute units (`active_sms`) do the work. It also decides when it should not control: it refuses a plant it cannot measure at admission, holds cleanly through silence and through stalls of the host control thread, and treats a sustained rate change after admission as a new plant to measure again.
+
+The control sits above the driver and inside the workload's own contract. Clocks, power, and temperature stay with the driver.
 
 Reference: **GPUtronic 1.0 Gold**
 
 ![GPUtronic](docs/assets/gputronic-mark.jpg)
 
-On an RTX 5080, the pulse rate tracked the SM count, and the closed loop held mean Z at 1.497 inside the 0.08 band. That run is [`docs/analysis/full-pipe-2026-10-13.md`](docs/analysis/full-pipe-2026-10-13.md).
+## Where the project stands (21 December 2026)
 
-The next step is holding Z under a real competing GPU load.
+- **Target.** Work rate at the silicon's native timescale, held steady over seconds across varying loads. Frame time is not the aim. The twenty-fifth pass set this target (`docs/directives/twenty-fifth-pass-2026-12-02.md`).
+- **Hardware.** Proven on the NVIDIA RTX 5080 (GB203, `sm_120`, CUDA 12.8), driver 595.112.07. AMD portability is deferred for now.
+- **Current milestone.** `test-results/2026-12-21_silence-plant` at `0af67d8` carries the silence hold, admission refusal, and plant-change recalibration built on `c5542b4` and `509e0e0`. Ben has approved one `--no-ff` landing of `0af67d8` onto `main`. Until that landing, `main` stays at `86ee4c1`.
+- **Next experiment.** A milder slowdown after admission that triggers the plant-change remeasurement but still shows a slope larger than its scatter, to see whether the fresh calibration admits again and the closed loop closes again around Z = 1.5 (`docs/directives/thirtieth-pass-2026-12-21.md`).
+- **Deferred.** The per-block liveness word is deferred, not mandatory. A resident workload that genuinely goes idle may declare that in its own contract later.
+
+Where the work is tracked: [`ROADMAP.md`](ROADMAP.md), standing instructions in [`GROK_BOT.md`](GROK_BOT.md), the sensing contract in [`docs/directives/sensing-contract-2026-12-13.md`](docs/directives/sensing-contract-2026-12-13.md), and reports in [`docs/analysis/`](docs/analysis/).
+
+## Architecture
+
+| Part | What it does |
+| --- | --- |
+| **Sensing contract** | Each workload names its own unit of progress and adds finished units to `total_work_pulses` with `atomicAdd`, never a plain store. A kernel that follows the contract publishes in batches about once per 1 ms from a register or shared memory, one mapped add per block per interval, so the inner pass stays off the mapped word. |
+| **Side count** | One word per launched block, written only by that block's thread 0, with the units that block finished. The host sums it and compares it with the mapped pulses. The comparison is the absolute gap. |
+| **Admission** | After calibration, the loop is admitted only when at least two counts were measured, the lower count's rate is positive, and the drop from the full-launch rate to the lower rate is larger than the measured scatter. Otherwise the controller stays at the launch count with the integral at zero. |
+| **Control law** | Plain C in `include/gputronic_law.h` and `src/gputronic_law.c`, called by the Gold control thread and testable on the CPU with `make host-check`. A PI loop on Z, where Z is the reference rate divided by the current rate. Defaults: Kp 0.55, Ki 0.08, Kd 0, deadband 0.08, launch 82, floor 2. |
+| **Silence hold** | Silence follows the time since the last pulse increase. A control tick that saw no new pulses does not run the PI. After 2 ms of that gap the count and the integral stay held. The count returns to the launch, and the integral to 0, only after the gap is longer than 40 ms and longer than the longest completed pulse gap seen since admission. The hold does not wait for an 8 ms window, so a late control tick cannot move the count before the gap is seen. |
+| **Plant change** | After admission, if pulses are still arriving, the command is already the launch, and `rate_ema` stays below one quarter of `rate_ref` for 0.25 s, the controller prints `[PLANT]`, measures `rate_ref` and the table again, and runs the same admission rule. Silence does not start this remeasurement. |
+
+## Measured on the RTX 5080 at `0af67d8`
+
+From [`docs/analysis/silence-plant-2026-12-21.md`](https://github.com/bencoupland/GPUtronic/blob/0af67d867e749d803d7b55dd145a2936e8473894/docs/analysis/silence-plant-2026-12-21.md) on `test-results/2026-12-21_silence-plant`. The checks command Z = 1.5. Mean Z is the CHECK window. The die read 42–56 °C across the session, and no run was stopped for temperature.
+
+| Check | Result | Mean Z | Closed rate | Empty 8 ms windows (closed loop) |
+| --- | --- | --- | --- | --- |
+| Gold | PASS | 1.426 | 360,725 pulses/s | 0 of 2564 |
+| Transfer | PASS | 1.484 | 161,559 pulses/s | 0 of 3261 |
+| Episode | PASS | 1.490 | 407,237 pulses/s | 0 of 3260 |
+
+- **Silence through a host stall.** In `./build/gputronic_gold silence`, the control thread stalled for 5.27 ms (`max_tick_us` 5267). The hold came in at a 2 ms gap with the count still at 53 and the integral still 0.0166. At 40 ms the count went to 82 and the integral to 0. When pulses resumed, the count returned to 53, with Z at 1.496.
+- **Long units were not released as silence.** A 12 ms, 16 ms, or 20 ms unit started after admission held the count while the gap was open, and none of the three released to the launch.
+- **Plant change.** Each of those long-unit runs later printed `[PLANT]` and measured again. The new table was refused, and the launch was held.
+- **Admission refusal.** With `GPUTRONIC_IDLE_WORK=1` the table was flat and admission printed `admit=0`. A 16 ms unit present from the start was also refused.
+- **Side count.** On the Gold checks, the side count and the mapped pulses agreed, `gap=0`.
+- **CPU law test.** `make host-check` printed `host-check PASS`.
+
+Earlier results are kept below and in [`docs/analysis/`](docs/analysis/).
+
+## Safety guardrails
+
+- Nothing merges to `main` without an explicit go-ahead. The approved landing of `0af67d8` is one landing only.
+- Stop a GPU run at 83 °C.
+- Display blanking needs Ben's written yes.
+- The card stays on the riser.
+- Do not force-push, and do not rewrite history.
 
 GPUtronic started with the Pascal governor, a simple GPU governor released in January 2026.
 
@@ -201,6 +249,7 @@ Calibration takes about 3 s from start: a 1.8 s full-speed reference, then four 
 
 ```bash
 make gold
+make host-check            # CPU-only law test; no GPU needed
 ./build/gputronic_gold check
 ./build/gputronic_gold run 30
 make transfer && ./build/gputronic_transfer check
@@ -225,6 +274,8 @@ Read the function frame with the source open, starting at the control block, not
 A feedback loop on a measured rate is ordinary. The work here was getting the counter, the full-speed measurement, and the SM count to agree with each other. On 12 October 2026 those three checks passed on an RTX 5080, and a per-SM tally of finished work matched the pulse counter. The SMs did not each do the same amount.
 
 Next, when it is asked for: a counter that keeps going after a kernel returns, in code we compile ourselves. A GTX 1080 run is still open. The source compiles for that card. It has not been executed there.
+
+As of 21 December 2026, the current order is the thirtieth pass: land `0af67d8` on `main`, then measure the milder slowdown after admission. See [`ROADMAP.md`](ROADMAP.md) and [`docs/directives/thirtieth-pass-2026-12-21.md`](docs/directives/thirtieth-pass-2026-12-21.md).
 
 ## License
 
@@ -364,7 +415,7 @@ r_win = (pulses in the window) / (time in the window)
 rate_ema = 0.70 * rate_ema + 0.30 * r_win
 ```
 
-The first sample copies `r_win` straight into `rate_ema`. A rate over one 10 µs tick is not used. On this 5080 one kernel pass is about 300 µs, so a tick is shorter than the work.
+The first sample copies `r_win` straight into `rate_ema`. A rate over one 10 µs tick is not used. On this 5080 one kernel pass is about 300 µs, so a tick is shorter than the work. A closed window with no pulses leaves `rate_ema` unchanged. That window is not mixed in as a rate of zero.
 
 **Code.** `gputronic_law_rate_tick` in `src/gputronic_law.c`, called from `control_thread`. Fields `rate_win_dt`, `rate_win_pulses`, `rate_ema`.
 
@@ -372,7 +423,7 @@ The first sample copies `r_win` straight into `rate_ema`. A rate over one 10 µs
 
 **Purpose.** Define full speed, so Z is about 1 when every launched block is working.
 
-**Runs when.** Once, at the start of the control thread, before the PI runs.
+**Runs when.** At the start of the control thread, before the PI runs, and again after a sustained plant change.
 
 **Reads.** `total_work_pulses` over the sustain window. The tensor counter too, when that sensor is on.
 
@@ -386,7 +437,7 @@ The first sample copies `r_win` straight into `rate_ema`. A rate over one 10 µs
 | Sustain | 0.7 – 1.8 s | full launch | Mark pulses at 0.7 s. |
 | Close | t = 1.8 s | full launch | Accept the window or fall back. |
 
-The window is accepted when its duration is longer than 0.2 s and it contains more than 1000 pulses. Then `rate_ref` is pulses divided by time. Otherwise `rate_ref` is `rate_ema`. The tensor reference uses the same window. If that window holds fewer than 100 tensor pulses, the tensor sensor is turned off and the run continues on the CUDA-core counter. During this phase the published Z is 1 and the PI does not run. The reference is not measured again if the clock changes later.
+The window is accepted when its duration is longer than 0.2 s and it contains more than 1000 pulses. Then `rate_ref` is pulses divided by time. Otherwise `rate_ref` is `rate_ema`. The tensor reference uses the same window. If that window holds fewer than 100 tensor pulses, the tensor sensor is turned off and the run continues on the CUDA-core counter. During this phase the published Z is 1 and the PI does not run. A later clock change does not by itself remeasure the reference. A sustained plant change does: see F-10.
 
 **Code.** The calibration block in `control_thread`.
 
@@ -428,13 +479,15 @@ Clamp to 0.3–10. The same form is used for the tensor counter. Before calibrat
 
 **Purpose.** Find the starting SM count at the requested Z, and the local slope that turns a controller output into SMs.
 
-**Runs when.** Immediately after F-06. Four steps, then once at the end.
+**Runs when.** Immediately after F-06. Four steps, then once at the end. The same table runs again after a sustained plant change.
 
 **Reads.** The pulse rate at each step. `target_z`. `probe_ms` (default 300). `reserve_sms` (default 0).
 
 **Writes.** `n_ff` and `sms_per_u` for the CUDA-core sensor, and the same pair for the tensor sensor when it is on. Then the integral clamp, by F-10's rule.
 
 **Calculation.** The steps are 3/4, 1/2, and 1/4 of the launch, then the command floor (2). Each step lasts `probe_ms`. The first third is settle. The rate is pulses over the last two-thirds, kept when that interval is longer than 0.02 s. Full width is the reference point, Z = 1. Each other point is `rate_ref / rate`. `gold_build_table` finds the two points around `target_z` and interpolates `n_ff`. `sms_per_u` is one over the slope dZ/dn on that segment, so a controller output of 1 means one unit of Z. If the slope is flatter than 0.001 per SM, it is treated as 0.001. `sms_per_u` is capped at the launch count. If the target is outside the table, `n_ff` pins to the nearest end. `reserve_sms` is then added to `n_ff` and capped at the launch count. That addition is not the OS reserve.
+
+After the table, admission decides whether the PI may run. The full-launch rate and the half-launch probe rate must both be present, the half rate must be positive, and the drop must be larger than the sample standard deviation of the 8 ms window rates collected during the sustain. Otherwise the controller stays at the launch count with the integral at zero. When the Gold self-test stops, it prints the sum of the per-SM counters beside the mapped pulse total. That gap is recorded after the kernel has returned. It does not refuse the loop on this pass.
 
 **Code.** `control_thread` probe block, `gold_build_table`, and `gputronic_law_fit_table` in `src/gputronic_law.c` (called from `gold_fit_table`).
 
@@ -453,7 +506,10 @@ Clamp to 0.3–10. The same form is used for the tensor counter. Before calibrat
 1. Not calibrated, or a table step is running: the count is the calibration command. The integral is 0.
 2. `open_loop_sms > 0`: the count is that value. The integral is 0.
 3. `open_loop_sms == 0`: the count is the full launch. The integral is 0.
-4. Otherwise the PI runs:
+4. Admission refused: the count is the full launch. The integral is 0.
+5. A control tick that saw no new pulses does not run the PI. The count and the integral stay where they are. If that gap lasts longer than 2 ms, Z also stays at the last estimate. This hold does not wait for an 8 ms window to close, and it does not wait for the longest gap already seen, so a late control tick cannot move the count before the gap is seen. The count goes to the launch and the integral goes to 0 only after the gap is longer than 40 ms and longer than the longest completed pulse gap seen since admission. A gap that is still inside the unit the plant is finishing does not release. The next pulse returns to the PI.
+6. The admitted plant stays slow: pulses are still arriving, the command is already the launch, and `rate_ema` stays below one quarter of `rate_ref` for 0.25 s. That is a plant change, not silence. The controller measures `rate_ref` and the table again, then admits or refuses the new table. Silence does not start this remeasurement.
+7. Otherwise the PI runs:
 
 ```
 e = target_z - Z
@@ -473,7 +529,7 @@ so the largest integral correction is 4% of the launch count, in SMs. On an 82-b
 
 `gputronic_set_open_loop_sms(h, n)` sets case 2, 3, or 4: `n > 0` holds that count, `0` holds the full launch, and a negative value returns to the PI.
 
-**Code.** `gputronic_law_pi_tick` and `gputronic_law_iclamp` in `src/gputronic_law.c`, called from `control_thread` and `gold_set_iclamp`. `gputronic_set_target`, `gputronic_set_gains`, `gputronic_set_kd`, `gputronic_set_deadband`, `gputronic_set_open_loop_sms`. `make host-check` runs this law on the CPU. Z and the sensor selector stay in `control_thread`.
+**Code.** `gputronic_law_pi_tick`, `gputronic_law_iclamp`, `gputronic_law_silence`, and `gputronic_law_plant` in `src/gputronic_law.c`, called from `control_thread` and `gold_set_iclamp`. `gputronic_set_target`, `gputronic_set_gains`, `gputronic_set_kd`, `gputronic_set_deadband`, `gputronic_set_open_loop_sms`. `make host-check` runs this law on the CPU. Z and the sensor selector stay in `control_thread`.
 
 ### Actuator [F-11]
 
@@ -618,7 +674,7 @@ The test switches in section 4 are arguments of the Gold launch. A normal start 
 - The table interpolates a straight line between measured points. In the model that left the transfer plant about 0.04 under the request. That figure is the model, not a later hardware run.
 - Z is clamped to 0.3–10. A very small rate prints the ceiling, so the printed Z stops being the true ratio.
 - The integral correction cannot exceed `0.04 * num_sm` SMs unless a run sets a fixed clamp. The integral also stops growing when the count is already on the floor or on the full launch.
-- The reference rate is one window at the start. A later clock change moves Z against that window. The controller can only answer with the SM count.
+- The reference rate is one window at the start. A later clock change moves Z against that window. The controller can only answer with the SM count. A sustained collapse of the admitted rate, with the count already at the launch and pulses still arriving, remeasures the reference and the table.
 - The tensor sensor is off unless a run turns it on. The run that fixed that default is in the analysis notes.
 
 ## Test hooks (T6–T9)
