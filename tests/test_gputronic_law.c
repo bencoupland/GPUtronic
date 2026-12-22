@@ -182,29 +182,104 @@ static void test_empty_window_holds_rate(void) {
 static void test_silence_hold_then_stop(void) {
     GPUtronicLawSilence s;
     memset(&s, 0, sizeof s);
-    s.win_s = 0.008;
-    s.silence_after_s = 0.012;
+    s.hold_after_s = 0.002;
+    s.silence_after_s = 0.040;
     s.num_sm = 82;
     s.integral = -0.4f;
     s.held_sms = 60;
-    s.window_closed = 1;
-    s.window_pulses = 0;
+    s.gap_s = 0.001;
+    gputronic_law_silence(&s);
+    expect_int("short pi", s.run_pi, 0);
+    expect_int("short n", s.n_cmd, 60);
+    expect_int("short state", s.state, 0);
+
+    /* A late tick with no pulse holds before any window has to close.
+     * A stall that already lengthened the learned gap must not delay this. */
+    s.gap_tail_s = 0.006;
+    s.gap_s = 0.0055;
     gputronic_law_silence(&s);
     expect_int("hold pi", s.run_pi, 0);
     expect_int("hold n", s.n_cmd, 60);
     expect_bits("hold i", s.integral, bits(-0.4f));
     expect_int("hold state", s.state, 1);
+
+    /* 16 ms is still inside a unit that long. Do not release. */
+    s.gap_s = 0.016;
+    gputronic_law_silence(&s);
+    expect_int("unit pi", s.run_pi, 0);
+    expect_int("unit n", s.n_cmd, 60);
+    expect_bits("unit i", s.integral, bits(-0.4f));
+    expect_int("unit state", s.state, 1);
+
+    s.gap_s = 0.041;
     gputronic_law_silence(&s);
     expect_int("stop pi", s.run_pi, 0);
     expect_int("stop n", s.n_cmd, 82);
     expect_bits("stop i", s.integral, 0x00000000u);
     expect_int("stop state", s.state, 2);
-    s.window_pulses = 1000;
+
+    s.pulsed = 1;
+    s.gap_s = 0.052;
     s.held_sms = 82;
     gputronic_law_silence(&s);
     expect_int("resume pi", s.run_pi, 1);
     expect_int("resume state", s.state, 0);
     expect_bits("resume i", s.integral, 0x00000000u);
+    if (!(s.gap_tail_s > 0.051 && s.gap_tail_s < 0.053)) {
+        fprintf(stderr, "FAIL tail got %g\n", s.gap_tail_s);
+        g_fail++;
+    }
+
+    /* After a 16 ms gap has been seen, a 20 ms gap still holds. */
+    s.pulsed = 0;
+    s.gap_tail_s = 0.016;
+    s.integral = -0.2f;
+    s.held_sms = 48;
+    s.gap_s = 0.020;
+    gputronic_law_silence(&s);
+    expect_int("learned hold", s.state, 1);
+    expect_int("learned n", s.n_cmd, 48);
+    expect_bits("learned i", s.integral, bits(-0.2f));
+}
+
+static void test_plant_change(void) {
+    GPUtronicLawPlant p;
+    memset(&p, 0, sizeof p);
+    p.pulsing = 1;
+    p.at_launch = 1;
+    p.rate_ema = 350000.0f;
+    p.rate_ref = 530000.0f;
+    p.dt = 0.01;
+    p.plant_after_s = 0.25;
+    gputronic_law_plant(&p);
+    expect_int("healthy", p.change, 0);
+    if (p.low_s != 0.0) {
+        fprintf(stderr, "FAIL healthy low_s %g\n", p.low_s);
+        g_fail++;
+    }
+
+    p.rate_ema = 14000.0f;
+    p.rate_ref = 548000.0f;
+    for (int i = 0; i < 24; i++) gputronic_law_plant(&p);
+    expect_int("short collapse", p.change, 0);
+    gputronic_law_plant(&p);
+    expect_int("sustained collapse", p.change, 1);
+
+    p.silence_state = 1;
+    gputronic_law_plant(&p);
+    expect_int("silence not plant", p.change, 0);
+
+    p.silence_state = 0;
+    p.pulsing = 0;
+    p.low_s = 1.0;
+    gputronic_law_plant(&p);
+    expect_int("no pulse", p.change, 0);
+
+    p.pulsing = 1;
+    p.at_launch = 0;
+    p.low_s = 1.0;
+    gputronic_law_plant(&p);
+    expect_int("not launch", p.change, 0);
 }
 
 static void test_admit_slope_and_side(void) {
@@ -279,6 +354,7 @@ int main(void) {
     test_rate_window();
     test_empty_window_holds_rate();
     test_silence_hold_then_stop();
+    test_plant_change();
     test_admit_slope_and_side();
     test_fit_table();
     if (g_fail) {

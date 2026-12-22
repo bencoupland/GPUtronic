@@ -784,6 +784,9 @@ struct GPUtronicHandle {
     double admit_scatter;
     double empty_s;
     int silence_state;       /* 0 tracking, 1 hold, 2 stopped */
+    double gap_tail_s;       /* longest completed pulse gap since admission */
+    double plant_low_s;      /* time the admitted rate has stayed collapsed */
+    int plant_changes;
     /* Pulse-gap measurement. Filled by the control thread, printed at stop. */
     double gap_last_us;
     double gap_max_us;
@@ -1323,6 +1326,8 @@ static void* control_thread(void* arg) {
         unsigned long long pulses = h->h_ctrl->total_work_pulses;
         unsigned long long dpulse = pulses - h->prev_pulses;
         h->prev_pulses = pulses;
+        int pulsed = 0;
+        double gap_s = 0.0;
         if (h->calibrated) {
             if (h->gap_tick_us > 0.0) {
                 double tick_gap = t - h->gap_tick_us;
@@ -1330,9 +1335,10 @@ static void* control_thread(void* arg) {
             }
             h->gap_tick_us = t;
             if (h->gap_last_us <= 0.0) h->gap_last_us = t;
+            gap_s = (t - h->gap_last_us) * 1e-6;
             if (dpulse > 0ULL) {
-                double gap = t - h->gap_last_us;
-                if (gap > h->gap_max_us) h->gap_max_us = gap;
+                pulsed = 1;
+                if (gap_s * 1e6 > h->gap_max_us) h->gap_max_us = gap_s * 1e6;
                 h->gap_last_us = t;
             }
         }
@@ -1434,6 +1440,10 @@ static void* control_thread(void* arg) {
                         h->integral = 0.0f;
                         h->held_sms = h->admitted ? (int)(h->n_ff + 0.5f) : N;
                         gold_reset_rate_state(h);   /* EMA restarts at the new width */
+                        /* Recalibration stops the gap clock. Start it again here
+                         * so the pause is not recorded as a pulse gap. */
+                        h->gap_last_us = 0.0;
+                        h->gap_tick_us = 0.0;
                         n_cmd = h->held_sms;
                     } else {
                         h->probe_marked = 0;
@@ -1465,25 +1475,63 @@ static void* control_thread(void* arg) {
         if (h->calibrated && h->admitted && h->open_loop_sms < 0) {
             GPUtronicLawSilence sl;
             memset(&sl, 0, sizeof sl);
-            sl.window_closed = win_closed;
-            sl.window_pulses = h->last_win_pulses;
-            sl.empty_s = h->empty_s;
-            sl.win_s = h->rate_win_s;
-            sl.silence_after_s = 1.5 * h->rate_win_s;
+            sl.pulsed = pulsed;
+            sl.gap_s = gap_s;
+            sl.gap_tail_s = h->gap_tail_s;
+            sl.hold_after_s = 0.25 * h->rate_win_s;
+            if (sl.hold_after_s < 0.002) sl.hold_after_s = 0.002;
+            sl.silence_after_s = 5.0 * h->rate_win_s;
             sl.num_sm = N;
             sl.integral = h->integral;
             sl.held_sms = h->held_sms;
             gputronic_law_silence(&sl);
-            h->empty_s = sl.empty_s;
+            h->gap_tail_s = sl.gap_tail_s;
+            h->empty_s = gap_s;
             if (sl.state != h->silence_state) {
-                printf("[SILENCE] state=%d empty_s=%.3f n=%d integral=%.4f\n",
-                       sl.state, h->empty_s, sl.n_cmd, sl.integral);
+                printf("[SILENCE] state=%d gap_s=%.3f tail_s=%.3f n=%d integral=%.4f\n",
+                       sl.state, gap_s, h->gap_tail_s, sl.n_cmd, sl.integral);
                 h->silence_state = sl.state;
             }
-            if (sl.state != 0) {
-                z_raw = h->z_hat;
+            if (!sl.run_pi) {
                 h->integral = sl.integral;
                 n_cmd = sl.n_cmd;
+                if (sl.state != 0) z_raw = h->z_hat;
+            }
+        }
+        if (h->calibrated && h->admitted && h->open_loop_sms < 0 && h->silence_state == 0) {
+            GPUtronicLawPlant pl;
+            memset(&pl, 0, sizeof pl);
+            pl.pulsing = 1;
+            pl.silence_state = h->silence_state;
+            pl.at_launch = h->held_sms >= N;
+            pl.rate_ema = h->rate_ema;
+            pl.rate_ref = h->rate_ref;
+            pl.low_s = h->plant_low_s;
+            pl.dt = (double)dt;
+            pl.plant_after_s = 0.25;
+            gputronic_law_plant(&pl);
+            h->plant_low_s = pl.low_s;
+            if (pl.change) {
+                printf("[PLANT] rate_ema=%.1f rate_ref=%.1f; recalibrating\n",
+                       (double)h->rate_ema, (double)h->rate_ref);
+                h->plant_changes++;
+                h->plant_low_s = 0.0;
+                h->calibrated = 0;
+                h->probing = 0;
+                h->probe_idx = 0;
+                h->probe_marked = 0;
+                h->cal_marked = 0;
+                h->sustain_sum = 0.0;
+                h->sustain_sumsq = 0.0;
+                h->sustain_n = 0;
+                h->admit_scatter = 0.0;
+                h->admitted = 0;
+                h->calibrate_until_us = t + 1800000.0;
+                h->cal_sustain_from_us = t + 700000.0;
+                h->integral = 0.0f;
+                h->silence_state = 0;
+                gold_reset_rate_state(h);
+                n_cmd = N;
             }
         }
         if (h->calibrated && h->silence_state != 0 && h->admitted && h->open_loop_sms < 0) {
@@ -1564,8 +1612,13 @@ static void* control_thread(void* arg) {
         } else if (!h->admitted) {
             n_cmd = N;
             h->integral = 0.0f;
-        } else if (h->silence_state != 0) {
-            /* n_cmd and integral were set by the silence path. */
+        } else if (!h->calibrated) {
+            /* Plant-change recalibration started on this tick. */
+            n_cmd = N;
+            h->integral = 0.0f;
+        } else if (h->silence_state != 0 || (h->calibrated && h->admitted && h->open_loop_sms < 0 && !pulsed)) {
+            /* n_cmd and integral were set by the silence path. A tick with
+             * no new pulses does not run the PI. */
         } else {
             /*
              * Two-sided PI(D) around the starting count [F-10]:
@@ -2234,9 +2287,10 @@ void gputronic_stop(GPUtronicHandle* h) {
     pthread_join(h->thr, NULL);
     cudaDeviceSynchronize();
     if (h->gap_windows > 0ULL) {
-        printf("[GAP] windows=%llu empty=%llu empty_run_max=%llu max_gap_us=%.0f max_tick_us=%.0f silence=%d\n",
+        printf("[GAP] windows=%llu empty=%llu empty_run_max=%llu max_gap_us=%.0f max_tick_us=%.0f silence=%d tail_us=%.0f plant=%d\n",
                h->gap_windows, h->gap_empty, h->gap_empty_run_max,
-               h->gap_max_us, h->gap_max_tick_us, h->silence_state);
+               h->gap_max_us, h->gap_max_tick_us, h->silence_state,
+               h->gap_tail_s * 1e6, h->plant_changes);
     }
     if (h->d_sm && h->cfg.launch_selftest_kernel && h->h_ctrl) {
         unsigned long long side[256];

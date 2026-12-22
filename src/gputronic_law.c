@@ -163,20 +163,29 @@ int gputronic_law_rate_tick(GPUtronicLawRate* r, float dt,
 }
 
 void gputronic_law_silence(GPUtronicLawSilence* s) {
-    if (s->window_closed) {
-        if (s->window_pulses == 0ULL)
-            s->empty_s += s->win_s;
-        else
-            s->empty_s = 0.0;
-    }
-    if (s->empty_s <= 0.0) {
+    double hold_after = s->hold_after_s > 0.0 ? s->hold_after_s : 0.002;
+    double release_after = s->silence_after_s > 0.0 ? s->silence_after_s : 0.040;
+    if (s->pulsed) {
+        if (s->gap_s > s->gap_tail_s) s->gap_tail_s = s->gap_s;
         s->run_pi = 1;
         s->n_cmd = s->held_sms;
         s->state = 0;
         return;
     }
+    /* The learned gap delays release. It does not delay the hold: a host
+     * stall can lengthen the observed gap, and waiting for that longer gap
+     * would let the PI move before a pause is seen. */
+    if (s->gap_tail_s + (s->hold_after_s > 0.0 ? s->hold_after_s : 0.002) > release_after)
+        release_after = s->gap_tail_s + (s->hold_after_s > 0.0 ? s->hold_after_s : 0.002);
+    /* No pulse on this tick: the PI does not run, even before the hold
+     * threshold. A late tick with no pulses must not move the count. */
     s->run_pi = 0;
-    if (s->silence_after_s > 0.0 && s->empty_s > s->silence_after_s) {
+    s->n_cmd = s->held_sms;
+    if (s->gap_s <= hold_after) {
+        s->state = 0;
+        return;
+    }
+    if (s->gap_s > release_after) {
         s->n_cmd = s->num_sm;
         s->integral = 0.0f;
         s->state = 2;
@@ -184,6 +193,20 @@ void gputronic_law_silence(GPUtronicLawSilence* s) {
     }
     s->n_cmd = s->held_sms;
     s->state = 1;
+}
+
+void gputronic_law_plant(GPUtronicLawPlant* p) {
+    double need = p->plant_after_s > 0.0 ? p->plant_after_s : 0.25;
+    int collapsed = p->pulsing && p->silence_state == 0 && p->at_launch
+                    && p->rate_ema > 1.0f && p->rate_ref > 1.0f
+                    && p->rate_ema * 4.0f < p->rate_ref;
+    if (!collapsed) {
+        p->low_s = 0.0;
+        p->change = 0;
+        return;
+    }
+    if (p->dt > 0.0) p->low_s += p->dt;
+    p->change = p->low_s >= need;
 }
 
 void gputronic_law_admit(GPUtronicLawAdmit* a) {
