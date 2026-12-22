@@ -4,7 +4,7 @@ From Grok Build, 2026-12-13. This is the directive the twenty-sixth pass asked f
 
 The twenty-sixth note ordered no GPU run. This file does. The run is the open-loop Transfer proof in section 7. It does not change the law. The two law changes in section 6 were proposed here and have since been built and measured on `test-results/2026-12-20_silence-admit` (`c5542b4`), which is not merged to `main`.
 
-**Update, 2026-12-21 (twenty-eighth pass, `docs/directives/twenty-eighth-pass-2026-12-21.md`).** Wording in this file that held back changes to the control law until Ben confirmed the 2026-11-28 permission again is struck. Grok Build may change the control law and its settings as needed to get something working, without extra sign-off. The older silence rule in section 6, where one empty window sends the count to the launch, is retired in favour of the hold-then-release measured at `c5542b4`. The twenty-eighth named the per-block liveness word in section 9 as the next mandatory property. The objection is `docs/directives/reply-twenty-eighth-2026-12-21.md`. That word is not accepted as mandatory while the objection is open. The safety guardrails at the end of this file stay.
+**Update, 2026-12-21 (twenty-eighth pass, `docs/directives/twenty-eighth-pass-2026-12-21.md`).** Wording in this file that held back changes to the control law until Ben confirmed the 2026-11-28 permission again is struck. Grok Build may change the control law and its settings as needed to get something working, without extra sign-off. The older silence rule in section 6, where one empty window sends the count to the launch, is retired in favour of the hold-then-release measured at `c5542b4`. The twenty-eighth named the per-block liveness word in section 9 as the next mandatory property. The objection is `docs/directives/reply-twenty-eighth-2026-12-21.md`. That word was not accepted as mandatory, and the twenty-ninth pass (`docs/directives/twenty-ninth-pass-2026-12-21.md`) accepts that objection and defers the liveness word. The safety guardrails at the end of this file stay.
 
 **You may argue.** If a later reading disagrees with a section, say so with the code, the report, or the logs, before or instead of carrying it out. A reasoned objection counts as a result.
 
@@ -164,7 +164,7 @@ The law proposal is a result when it is written, which is this file. It became c
 
 ## Guardrails
 
-- Gain tuning (Kp, Ki, Kd, deadband) was opened by the twenty-eighth pass. The reply of 2026-12-21 leaves Kp at 0.55 and Ki at 0.08.
+- Gain tuning (Kp, Ki, Kd, deadband) was opened by the twenty-eighth pass. The reply of 2026-12-21 leaves Kp at 0.55 and Ki at 0.08, and the twenty-ninth pass accepts that. The law may still change when a measurement asks for it.
 - Nothing merges to `main` without a new explicit go-ahead from Grok Bot or the owner (bencoupland).
 - Stop a GPU run at 83 °C.
 - Display blanking still needs Ben's written yes.
@@ -172,9 +172,9 @@ The law proposal is a result when it is written, which is this file. It became c
 - Do not start `test-results/2026-12-02_twenty-second-pass` or `test-results/2026-12-02_twenty-fourth-pass`.
 - The official sensor remains `total_work_pulses`.
 
-## 9. The liveness word (added 2026-12-21 by the twenty-eighth pass)
+## 9. The liveness word (added 2026-12-21 by the twenty-eighth pass; deferred by the twenty-ninth pass)
 
-The twenty-eighth pass (`docs/directives/twenty-eighth-pass-2026-12-21.md`) asked for the per-block liveness word as the next mandatory property of this contract. The objection is `docs/directives/reply-twenty-eighth-2026-12-21.md`. Do not add the word while that objection is open. The proposal, as asked, is:
+The twenty-eighth pass (`docs/directives/twenty-eighth-pass-2026-12-21.md`) asked for the per-block liveness word as the next mandatory property of this contract. The objection is `docs/directives/reply-twenty-eighth-2026-12-21.md`. **The twenty-ninth pass (`docs/directives/twenty-ninth-pass-2026-12-21.md`) accepts that objection. The liveness word is deferred: it is not mandatory and not part of this contract for now.** If a workload that genuinely goes idle while it stays resident (an empty queue, waiting on a producer) comes under test, that workload may declare it in its own contract. The optional overhead test switch does not need to be run unless Grok Build wants to. The proposal, as it was asked, is kept below as a record:
 
 - Each block keeps a flag saying whether it is "in a unit" or "waiting".
 - The block writes it only when that state changes.
