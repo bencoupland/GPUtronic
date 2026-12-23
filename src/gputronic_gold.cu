@@ -788,6 +788,8 @@ struct GPUtronicHandle {
     int silence_state;       /* 0 tracking, 1 hold, 2 stopped */
     double gap_tail_s;       /* longest completed pulse gap since admission */
     double plant_low_s;      /* time the admitted rate has stayed collapsed */
+    double plant_off_s;      /* time Z has stayed off the request */
+    double plant_watch_from_us; /* admission time; 0 until the table is accepted */
     int plant_changes;
     /* Pulse-gap measurement. Filled by the control thread, printed at stop. */
     double gap_last_us;
@@ -1075,6 +1077,8 @@ static void gold_build_table(GPUtronicHandle* h) {
         ad.scatter_measured = scatter_ok;
         gputronic_law_admit(&ad);
         h->admitted = ad.admit;
+        h->plant_off_s = 0.0;
+        h->plant_watch_from_us = h->admitted ? now_us() : 0.0;
         printf("[CAL] admit=%d counts=%d rate_full=%.1f rate_low=%.1f scatter=%.1f windows=%d\n",
                h->admitted, counts, (double)h->rate_ref, rate_low, h->admit_scatter, h->sustain_n);
         /* The per-SM counters are device memory. A synchronous copy waits for
@@ -1533,13 +1537,22 @@ static void* control_thread(void* arg) {
             pl.low_s = h->plant_low_s;
             pl.dt = (double)dt;
             pl.plant_after_s = 0.25;
+            pl.z = h->z_hat;
+            pl.target_z = h->cfg.target_z;
+            pl.off_s = h->plant_off_s;
+            pl.watch_s = h->plant_watch_from_us > 0.0
+                             ? (t - h->plant_watch_from_us) * 1e-6 : 0.0;
             gputronic_law_plant(&pl);
             h->plant_low_s = pl.low_s;
+            h->plant_off_s = pl.off_s;
             if (pl.change) {
-                printf("[PLANT] rate_ema=%.1f rate_ref=%.1f; recalibrating\n",
-                       (double)h->rate_ema, (double)h->rate_ref);
+                printf("[PLANT] rate_ema=%.1f rate_ref=%.1f z=%.3f target=%.2f reason=%s; recalibrating\n",
+                       (double)h->rate_ema, (double)h->rate_ref, (double)h->z_hat,
+                       (double)h->cfg.target_z, pl.reason == 2 ? "z" : "collapse");
                 h->plant_changes++;
                 h->plant_low_s = 0.0;
+                h->plant_off_s = 0.0;
+                h->plant_watch_from_us = 0.0;
                 h->calibrated = 0;
                 h->probing = 0;
                 h->probe_idx = 0;

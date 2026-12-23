@@ -197,16 +197,42 @@ void gputronic_law_silence(GPUtronicLawSilence* s) {
 
 void gputronic_law_plant(GPUtronicLawPlant* p) {
     double need = p->plant_after_s > 0.0 ? p->plant_after_s : 0.25;
+    double settle = p->settle_s > 0.0 ? p->settle_s : 4.0;
+    double off_need = p->off_after_s > 0.0 ? p->off_after_s : 1.0;
+    float band = p->z_band > 0.0f ? p->z_band : 0.40f;
     int collapsed = p->pulsing && p->silence_state == 0 && p->at_launch
                     && p->rate_ema > 1.0f && p->rate_ref > 1.0f
                     && p->rate_ema * 4.0f < p->rate_ref;
+    int watching;
+    int off;
+    p->change = 0;
+    p->reason = 0;
     if (!collapsed) {
         p->low_s = 0.0;
-        p->change = 0;
-        return;
+    } else {
+        if (p->dt > 0.0) p->low_s += p->dt;
+        if (p->low_s >= need) {
+            p->change = 1;
+            p->reason = 1;
+        }
     }
-    if (p->dt > 0.0) p->low_s += p->dt;
-    p->change = p->low_s >= need;
+    /* The collapse rule needs the launch. A milder slowdown leaves the
+     * count short of the launch, and a speed-up lowers the count, so both
+     * miss that rule. After the settle, a Z that stays off the request is
+     * the same plant change in either direction. */
+    watching = p->pulsing && p->silence_state == 0
+               && p->rate_ema > 1.0f && p->rate_ref > 1.0f
+               && p->target_z > 0.0f && p->watch_s >= settle;
+    off = watching && fabsf(p->z - p->target_z) > band;
+    if (!off) {
+        p->off_s = 0.0;
+    } else if (p->dt > 0.0) {
+        p->off_s += p->dt;
+    }
+    if (!p->change && off && p->off_s >= off_need) {
+        p->change = 1;
+        p->reason = 2;
+    }
 }
 
 void gputronic_law_admit(GPUtronicLawAdmit* a) {
