@@ -37,9 +37,9 @@ Ben (bencoupland) has explicitly approved **one docs landing** of the current `c
 
 This go-ahead covers **this one docs landing only**. Anything else going to `main` needs a new explicit go-ahead.
 
-## 3. Proposed next experiment: the two plant-change gaps
+## 3. Next experiment: the two plant-change gaps
 
-> **This section is a proposal that Ben has not yet confirmed.** He may change it before this note is published.
+Ben has confirmed this experiment (2026-12-23).
 
 The idea is to detect and handle a sustained rate change **in either direction**, so that the loop returns toward Z = 1.5:
 
