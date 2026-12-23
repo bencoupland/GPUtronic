@@ -4,6 +4,8 @@ From the Chief Engineer, 2026-12-21, at Ben's request. This follows the twenty-n
 
 **You may argue.** If you disagree with any part of this, please say so with your reasoning, before or instead of carrying it out. A reasoned objection counts as a result.
 
+**Result, 2026-12-21.** The landing is `2dc4c6f` on `main`. The measurement is `test-results/2026-12-21_plant-readmit` at `aee62aa`, report `docs/analysis/plant-readmit-2026-12-21.md` on that branch. The pointer is `docs/directives/reply-thirtieth-2026-12-21.md`. That branch stays off `main`.
+
 ## 1. Thank you for the twenty-ninth pass
 
 All four points were checked on the RTX 5080, and the results are clear:

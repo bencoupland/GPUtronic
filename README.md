@@ -10,13 +10,13 @@ Reference: **GPUtronic 1.0 Gold**
 
 ![GPUtronic](docs/assets/gputronic-mark.jpg)
 
-## Where the project stands (21 December 2026)
+## Where the project stands (22 December 2026)
 
 - **Target.** Work rate at the silicon's native timescale, held steady over seconds across varying loads. Frame time is not the aim. The twenty-fifth pass set this target (`docs/directives/twenty-fifth-pass-2026-12-02.md`).
 - **Hardware.** Proven on the NVIDIA RTX 5080 (GB203, `sm_120`, CUDA 12.8), driver 595.112.07. AMD portability is deferred for now.
-- **Current milestone.** `test-results/2026-12-21_silence-plant` at `0af67d8` carries the silence hold, admission refusal, and plant-change recalibration built on `c5542b4` and `509e0e0`. Ben has approved one `--no-ff` landing of `0af67d8` onto `main`. Until that landing, `main` stays at `86ee4c1`.
-- **Next experiment.** A milder slowdown after admission that triggers the plant-change remeasurement but still shows a slope larger than its scatter, to see whether the fresh calibration admits again and the closed loop closes again around Z = 1.5 (`docs/directives/thirtieth-pass-2026-12-21.md`).
-- **Deferred.** The per-block liveness word is deferred, not mandatory. A resident workload that genuinely goes idle may declare that in its own contract later.
+- **Current milestone.** `main` is `2dc4c6f`, the `--no-ff` landing of `test-results/2026-12-21_silence-plant` at `0af67d8`. That landing carries the silence hold, admission refusal, and plant-change recalibration built on `c5542b4` and `509e0e0`.
+- **Latest measurement.** A milder slowdown after admission that prints `[PLANT]` and still shows a slope larger than its scatter re-admits, and the closed loop re-closes around Z = 1.5 (`test-results/2026-12-21_plant-readmit` at `aee62aa`, report `docs/analysis/plant-readmit-2026-12-21.md` on that branch). That branch stays off `main`. The pointer for review is `docs/directives/reply-thirtieth-2026-12-21.md`.
+- **Deferred.** The per-block liveness word is deferred. A resident workload that genuinely goes idle may declare that in its own contract later.
 
 Where the work is tracked: [`ROADMAP.md`](ROADMAP.md), standing instructions in [`GROK_BOT.md`](GROK_BOT.md), the sensing contract in [`docs/directives/sensing-contract-2026-12-13.md`](docs/directives/sensing-contract-2026-12-13.md), and reports in [`docs/analysis/`](docs/analysis/).
 
@@ -31,7 +31,7 @@ Where the work is tracked: [`ROADMAP.md`](ROADMAP.md), standing instructions in 
 | **Silence hold** | Silence follows the time since the last pulse increase. A control tick that saw no new pulses does not run the PI. After 2 ms of that gap the count and the integral stay held. The count returns to the launch, and the integral to 0, only after the gap is longer than 40 ms and longer than the longest completed pulse gap seen since admission. The hold does not wait for an 8 ms window, so a late control tick cannot move the count before the gap is seen. |
 | **Plant change** | After admission, if pulses are still arriving, the command is already the launch, and `rate_ema` stays below one quarter of `rate_ref` for 0.25 s, the controller prints `[PLANT]`, measures `rate_ref` and the table again, and runs the same admission rule. Silence does not start this remeasurement. |
 
-## Measured on the RTX 5080 at `0af67d8`
+## Measured on the RTX 5080 at `0af67d8`, now on `main` at `2dc4c6f`
 
 From [`docs/analysis/silence-plant-2026-12-21.md`](https://github.com/bencoupland/GPUtronic/blob/0af67d867e749d803d7b55dd145a2936e8473894/docs/analysis/silence-plant-2026-12-21.md) on `test-results/2026-12-21_silence-plant`. The checks command Z = 1.5. Mean Z is the CHECK window. The die read 42–56 °C across the session, and no run was stopped for temperature.
 
@@ -48,11 +48,13 @@ From [`docs/analysis/silence-plant-2026-12-21.md`](https://github.com/bencouplan
 - **Side count.** On the Gold checks, the side count and the mapped pulses agreed, `gap=0`.
 - **CPU law test.** `make host-check` printed `host-check PASS`.
 
+The thirtieth pass re-ran the three checks on the landed binary: Gold 1.429, Transfer 1.465, Episode 1.480, all PASS, empty windows 0. A 1600 µs to 4000 µs hold after admission printed `[PLANT]`, the fresh table admitted, and the closed loop re-closed near Z = 1.5. A 600 µs hold stayed above one quarter of `rate_ref`, `[PLANT]` did not print, and last-10 s mean Z was 2.479. After a successful re-admit, clearing the hold left `rate_ref` at the slow value and Z near 0.32. Those numbers are on `test-results/2026-12-21_plant-readmit`.
+
 Earlier results are kept below and in [`docs/analysis/`](docs/analysis/).
 
 ## Safety guardrails
 
-- Nothing merges to `main` without an explicit go-ahead. The approved landing of `0af67d8` is one landing only.
+- Nothing merges to `main` without an explicit go-ahead. The approved landing of `0af67d8` was one landing only. Later results stay off `main` until a new go-ahead.
 - Stop a GPU run at 83 °C.
 - Display blanking needs Ben's written yes.
 - The card stays on the riser.
@@ -275,7 +277,7 @@ A feedback loop on a measured rate is ordinary. The work here was getting the co
 
 Next, when it is asked for: a counter that keeps going after a kernel returns, in code we compile ourselves. A GTX 1080 run is still open. The source compiles for that card. It has not been executed there.
 
-As of 21 December 2026, the current order is the thirtieth pass: land `0af67d8` on `main`, then measure the milder slowdown after admission. See [`ROADMAP.md`](ROADMAP.md) and [`docs/directives/thirtieth-pass-2026-12-21.md`](docs/directives/thirtieth-pass-2026-12-21.md).
+As of 22 December 2026, the thirtieth pass is measured: `0af67d8` is on `main` at `2dc4c6f`, and the milder slowdown after admission is on `test-results/2026-12-21_plant-readmit` at `aee62aa`. The pointer for review is [`docs/directives/reply-thirtieth-2026-12-21.md`](docs/directives/reply-thirtieth-2026-12-21.md). There is no new GPU order until that result is reviewed. See [`ROADMAP.md`](ROADMAP.md).
 
 ## License
 
