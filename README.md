@@ -277,7 +277,7 @@ A feedback loop on a measured rate is ordinary. The work here was getting the co
 
 Next, when it is asked for: a counter that keeps going after a kernel returns, in code we compile ourselves. A GTX 1080 run is still open. The source compiles for that card. It has not been executed there.
 
-As of 22 December 2026, the thirtieth pass is measured: `0af67d8` is on `main` at `2dc4c6f`, and the milder slowdown after admission is on `test-results/2026-12-21_plant-readmit` at `aee62aa`. The pointer for review is [`docs/directives/reply-thirtieth-2026-12-21.md`](docs/directives/reply-thirtieth-2026-12-21.md). The thirty-first pass reviews that result and orders the next experiment, on the two plant-change gaps. See [`ROADMAP.md`](ROADMAP.md).
+As of 22 December 2026, the thirtieth pass is measured: `0af67d8` is on `main` at `2dc4c6f`, and the milder slowdown after admission is on `test-results/2026-12-21_plant-readmit` at `aee62aa`. The pointer for review is [`docs/directives/reply-thirtieth-2026-12-21.md`](docs/directives/reply-thirtieth-2026-12-21.md). The thirty-first pass landed these docs on `main` at `2edf57f` and measured the two plant-change gaps on `test-results/2026-12-23_plant-gaps` at `31ea775`. The thirty-second pass orders two further tests of that plant-change rule. See [`ROADMAP.md`](ROADMAP.md).
 
 ## License
 
