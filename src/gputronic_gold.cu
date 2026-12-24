@@ -205,7 +205,13 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
 #define GOLD_PULSE_LOCAL_NS 1000000ULL
 
 /* Test only. GPUTRONIC_UNIT_HOLD_US stretches one Gold unit before its pulse.
- * Unset, the symbol stays 0 and the kernel does not spin. */
+ * Unset, the symbol stays 0 and the kernel does not spin.
+ * GPUTRONIC_UNIT_HOLD_CLEAR_AFTER_S, also test only, writes that symbol back
+ * to 0 after the after-calibration hold has been on for that many seconds.
+ * GPUTRONIC_UNIT_HOLD_READMIT_CLEAR_S, also test only, clears the hold that
+ * many seconds after the second admission. GPUTRONIC_UNIT_HOLD_READMIT_RESTORE_S
+ * writes the after-calibration hold back after that second admission. Unset,
+ * both stay off. A later admission does not repeat them. */
 __device__ unsigned long long g_unit_hold_ns = 0;
 
 __device__ __forceinline__ unsigned long long gold_globaltimer_ns(void) {
@@ -786,6 +792,8 @@ struct GPUtronicHandle {
     int silence_state;       /* 0 tracking, 1 hold, 2 stopped */
     double gap_tail_s;       /* longest completed pulse gap since admission */
     double plant_low_s;      /* time the admitted rate has stayed collapsed */
+    double plant_off_s;      /* time Z has stayed off the request */
+    double plant_watch_from_us; /* admission time; 0 until the table is accepted */
     int plant_changes;
     /* Pulse-gap measurement. Filled by the control thread, printed at stop. */
     double gap_last_us;
@@ -799,6 +807,15 @@ struct GPUtronicHandle {
     /* Test only. Hold applied after calibration, so admission sees the normal plant. */
     unsigned long long unit_hold_after_ns;
     int unit_hold_after_armed;
+    double unit_hold_armed_us;
+    double unit_hold_clear_after_s;
+    int unit_hold_cleared;
+    int admit_seq;
+    double readmit_from_us;
+    double readmit_clear_s;
+    double readmit_restore_s;
+    int readmit_cleared;
+    int readmit_restored;
     cudaStream_t hold_stream;
     int hold_stream_on;
     double calibrate_until_us;
@@ -1070,6 +1087,16 @@ static void gold_build_table(GPUtronicHandle* h) {
         ad.scatter_measured = scatter_ok;
         gputronic_law_admit(&ad);
         h->admitted = ad.admit;
+        h->plant_off_s = 0.0;
+        h->plant_watch_from_us = h->admitted ? now_us() : 0.0;
+        if (h->admitted) {
+            h->admit_seq++;
+            if (h->admit_seq >= 2) {
+                h->readmit_from_us = now_us();
+                h->readmit_cleared = 0;
+                h->readmit_restored = 0;
+            }
+        }
         printf("[CAL] admit=%d counts=%d rate_full=%.1f rate_low=%.1f scatter=%.1f windows=%d\n",
                h->admitted, counts, (double)h->rate_ref, rate_low, h->admit_scatter, h->sustain_n);
         /* The per-SM counters are device memory. A synchronous copy waits for
@@ -1471,6 +1498,62 @@ static void* control_thread(void* arg) {
                        (unsigned long long)(h->unit_hold_after_ns / 1000ULL));
             }
             h->unit_hold_after_armed = 1;
+            h->unit_hold_armed_us = t;
+        }
+        if (h->unit_hold_after_armed && !h->unit_hold_cleared
+            && h->unit_hold_clear_after_s > 0.0
+            && (t - h->unit_hold_armed_us) >= h->unit_hold_clear_after_s * 1e6) {
+            unsigned long long zero = 0;
+            cudaError_t hold_err = cudaMemcpyToSymbolAsync(
+                g_unit_hold_ns, &zero, sizeof zero,
+                0, cudaMemcpyHostToDevice, h->hold_stream);
+            if (hold_err == cudaSuccess)
+                hold_err = cudaStreamSynchronize(h->hold_stream);
+            if (hold_err != cudaSuccess) {
+                fprintf(stderr, "[UNIT] hold clear failed: %s\n",
+                        cudaGetErrorString(hold_err));
+            } else {
+                printf("[UNIT] hold cleared after %.1f s; test only\n",
+                       h->unit_hold_clear_after_s);
+            }
+            h->unit_hold_cleared = 1;
+        }
+        if (h->admit_seq == 2 && h->readmit_from_us > 0.0 && h->hold_stream_on
+            && h->unit_hold_after_ns && h->readmit_clear_s > 0.0
+            && !h->readmit_cleared
+            && (t - h->readmit_from_us) >= h->readmit_clear_s * 1e6) {
+            unsigned long long zero = 0;
+            cudaError_t hold_err = cudaMemcpyToSymbolAsync(
+                g_unit_hold_ns, &zero, sizeof zero,
+                0, cudaMemcpyHostToDevice, h->hold_stream);
+            if (hold_err == cudaSuccess)
+                hold_err = cudaStreamSynchronize(h->hold_stream);
+            if (hold_err != cudaSuccess) {
+                fprintf(stderr, "[UNIT] readmit hold clear failed: %s\n",
+                        cudaGetErrorString(hold_err));
+            } else {
+                printf("[UNIT] hold cleared %.1f s after re-admission; test only\n",
+                       h->readmit_clear_s);
+            }
+            h->readmit_cleared = 1;
+        }
+        if (h->admit_seq == 2 && h->readmit_from_us > 0.0 && h->hold_stream_on
+            && h->unit_hold_after_ns && h->readmit_restore_s > 0.0
+            && h->readmit_cleared && !h->readmit_restored
+            && (t - h->readmit_from_us) >= h->readmit_restore_s * 1e6) {
+            cudaError_t hold_err = cudaMemcpyToSymbolAsync(
+                g_unit_hold_ns, &h->unit_hold_after_ns, sizeof h->unit_hold_after_ns,
+                0, cudaMemcpyHostToDevice, h->hold_stream);
+            if (hold_err == cudaSuccess)
+                hold_err = cudaStreamSynchronize(h->hold_stream);
+            if (hold_err != cudaSuccess) {
+                fprintf(stderr, "[UNIT] readmit hold restore failed: %s\n",
+                        cudaGetErrorString(hold_err));
+            } else {
+                printf("[UNIT] hold restored %.1f s after re-admission; test only\n",
+                       h->readmit_restore_s);
+            }
+            h->readmit_restored = 1;
         }
         if (h->calibrated && h->admitted && h->open_loop_sms < 0) {
             GPUtronicLawSilence sl;
@@ -1509,13 +1592,22 @@ static void* control_thread(void* arg) {
             pl.low_s = h->plant_low_s;
             pl.dt = (double)dt;
             pl.plant_after_s = 0.25;
+            pl.z = h->z_hat;
+            pl.target_z = h->cfg.target_z;
+            pl.off_s = h->plant_off_s;
+            pl.watch_s = h->plant_watch_from_us > 0.0
+                             ? (t - h->plant_watch_from_us) * 1e-6 : 0.0;
             gputronic_law_plant(&pl);
             h->plant_low_s = pl.low_s;
+            h->plant_off_s = pl.off_s;
             if (pl.change) {
-                printf("[PLANT] rate_ema=%.1f rate_ref=%.1f; recalibrating\n",
-                       (double)h->rate_ema, (double)h->rate_ref);
+                printf("[PLANT] rate_ema=%.1f rate_ref=%.1f z=%.3f target=%.2f reason=%s; recalibrating\n",
+                       (double)h->rate_ema, (double)h->rate_ref, (double)h->z_hat,
+                       (double)h->cfg.target_z, pl.reason == 2 ? "z" : "collapse");
                 h->plant_changes++;
                 h->plant_low_s = 0.0;
+                h->plant_off_s = 0.0;
+                h->plant_watch_from_us = 0.0;
                 h->calibrated = 0;
                 h->probing = 0;
                 h->probe_idx = 0;
@@ -2187,6 +2279,21 @@ int gputronic_start(GPUtronicHandle* h) {
                     fprintf(stderr, "[UNIT] hold stream failed; after-cal hold stays off\n");
                     h->unit_hold_after_ns = 0;
                 }
+            }
+            const char* clear = getenv("GPUTRONIC_UNIT_HOLD_CLEAR_AFTER_S");
+            if (clear && *clear && h->unit_hold_after_ns) {
+                h->unit_hold_clear_after_s = atof(clear);
+                if (h->unit_hold_clear_after_s < 0.0) h->unit_hold_clear_after_s = 0.0;
+            }
+            const char* rclear = getenv("GPUTRONIC_UNIT_HOLD_READMIT_CLEAR_S");
+            if (rclear && *rclear && h->unit_hold_after_ns) {
+                h->readmit_clear_s = atof(rclear);
+                if (h->readmit_clear_s < 0.0) h->readmit_clear_s = 0.0;
+            }
+            const char* rrestore = getenv("GPUTRONIC_UNIT_HOLD_READMIT_RESTORE_S");
+            if (rrestore && *rrestore && h->unit_hold_after_ns) {
+                h->readmit_restore_s = atof(rrestore);
+                if (h->readmit_restore_s < 0.0) h->readmit_restore_s = 0.0;
             }
         }
         {
@@ -3478,6 +3585,8 @@ static void usage(const char* argv0) {
     printf("    GPUTRONIC_PEAK_REPS / GPUTRONIC_PEAK_CHAINS / GPUTRONIC_THREADS\n");
     printf("    GPUTRONIC_PEAK_ACC (4|8|16|32) / GPUTRONIC_PEAK_ROUNDS (default 32)\n");
     printf("    GPUTRONIC_WORK_LOAD=1          # scale changes FMA rounds; every batch pulses\n");
+    printf("    GPUTRONIC_UNIT_HOLD_AFTER_CAL_US=<us>  # test: stretch each unit after admission\n");
+    printf("    GPUTRONIC_UNIT_HOLD_CLEAR_AFTER_S=<s>  # test: drop that hold after this many seconds\n");
     printf("    GPUTRONIC_OPEN_SCHED=<path>    # fullwidth/noise: t_ms scale [sms]; unset keeps scale 1.0\n");
     printf("    GPUTRONIC_GUEST_BLOCKS=<n>     # second kernel, own pulse word, off if unset\n");
     printf("    GPUTRONIC_GUEST_AT_MS=8000     # launch the guest this many ms after run starts\n");

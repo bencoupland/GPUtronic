@@ -280,6 +280,44 @@ static void test_plant_change(void) {
     p.low_s = 1.0;
     gputronic_law_plant(&p);
     expect_int("not launch", p.change, 0);
+
+    /* Z rule. The collapse fields stay healthy so only the second rule can fire. */
+    memset(&p, 0, sizeof p);
+    p.pulsing = 1;
+    p.rate_ema = 350000.0f;
+    p.rate_ref = 530000.0f;
+    p.z = 1.48f;
+    p.target_z = 1.5f;
+    p.watch_s = 5.0;
+    p.dt = 0.01;
+    gputronic_law_plant(&p);
+    expect_int("z inside band", p.change, 0);
+
+    p.z = 2.48f;
+    p.watch_s = 2.0;
+    p.off_s = 0.0;
+    for (int i = 0; i < 120; i++) gputronic_law_plant(&p);
+    expect_int("z miss during settle", p.change, 0);
+
+    p.watch_s = 5.0;
+    p.off_s = 0.0;
+    for (int i = 0; i < 99; i++) gputronic_law_plant(&p);
+    expect_int("short z miss", p.change, 0);
+    gputronic_law_plant(&p);
+    expect_int("sustained slow z miss", p.change, 1);
+    expect_int("slow z reason", p.reason, 2);
+
+    p.z = 0.32f;
+    p.off_s = 0.0;
+    p.at_launch = 0;
+    for (int i = 0; i < 100; i++) gputronic_law_plant(&p);
+    expect_int("sustained fast z miss", p.change, 1);
+    expect_int("fast z reason", p.reason, 2);
+
+    p.silence_state = 1;
+    p.off_s = 2.0;
+    gputronic_law_plant(&p);
+    expect_int("silence not z miss", p.change, 0);
 }
 
 static void test_admit_slope_and_side(void) {

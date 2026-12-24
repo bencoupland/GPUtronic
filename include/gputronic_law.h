@@ -119,12 +119,22 @@ typedef struct {
     double low_s;        /* time the rate has stayed collapsed */
     double dt;
     double plant_after_s; /* 0 uses 0.25 s */
-    int change;          /* 1 when the collapsed rate has lasted plant_after_s */
+    int change;          /* 1 when a plant change has lasted long enough */
+    float z;             /* Z the loop is holding; used by the second rule */
+    float target_z;
+    float z_band;        /* 0 uses 0.40 */
+    double off_s;        /* time Z has stayed outside the band */
+    double watch_s;      /* seconds since this admission */
+    double settle_s;     /* 0 uses 4.0 s; the Z rule waits out the settle */
+    double off_after_s;  /* 0 uses 1.0 s */
+    int reason;          /* 0 none, 1 collapse, 2 Z stayed off the request */
 } GPUtronicLawPlant;
 
 /* After admission, a rate that stays below one quarter of rate_ref, while
  * pulses continue and the count is already the launch, is a plant change.
- * Silence is a separate path and does not count as a plant change. */
+ * A second rule covers either direction: after a settle, Z that stays more
+ * than the band away from the request is also a plant change. Silence is a
+ * separate path and does not count as a plant change. */
 void gputronic_law_plant(GPUtronicLawPlant* p);
 
 typedef struct {
