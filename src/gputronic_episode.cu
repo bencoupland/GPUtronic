@@ -561,12 +561,15 @@ static int mode_closedloop(int seconds) {
             double dt = (now_us() - t0) * 1e-6;
             if (dt < 1e-6) dt = 1e-6;
             double rate = (double)(p1 - p0) / dt;
+            if (z_n == 0) gputronic_check_window_begin(h);
             z_acc += (double)gputronic_get_z(h);
             cl_rate_acc += rate;
             cl_gflops_acc += gflops_from_rate(rate);
             z_n++;
+            if (s == seconds - 1) gputronic_check_window_end(h);
         }
     }
+    gputronic_check_window_end(h);
 
     float z = gputronic_get_z(h);
     float rate_ema = gputronic_get_rate(h);
@@ -593,6 +596,9 @@ static int mode_closedloop(int seconds) {
 
     printf("\n[CHECK] pulses=%llu z=%.3f z_mean=%.3f target=%.2f ema=%.1f sleep=%d\n",
            pulses, z, z_mean, target, rate_ema, sleep_ns);
+    printf("[CHECK] z_mean=%.3f z_cont=%.3f n_check=%d n_cont=%llu span=%.3fs\n",
+           z_mean, gputronic_check_window_mean(h), z_n,
+           gputronic_check_window_samples(h), gputronic_check_window_span_s(h));
     printf("[CHECK] free-run %.1f pulse/s (%.4f GFLOP/s) | closed %.1f pulse/s (%.4f GFLOP/s)\n",
            fr_rate, fr_gflops, cl_rate, cl_gflops);
     printf("[CHECK] tach=%s z_sane=%s track=%s engaged=%s useful_drop=%s cal_swallow=%s window=%s\n",
@@ -605,13 +611,13 @@ static int mode_closedloop(int seconds) {
            window_ok ? "OK" : "FAIL");
     printf("RESULT: %s\n", pass ? "PASS" : "FAIL");
     printf("JSON:{\"mode\":\"closedloop\",\"pulses\":%d,\"honour\":\"%s\",\"sleep_shots\":%d,\"host_wait\":%d,"
-           "\"z\":%.4f,\"z_mean\":%.4f,\"z_free\":%.4f,\"target\":%.3f,\"sleep_ns\":%d,"
+           "\"z\":%.4f,\"z_mean\":%.4f,\"z_cont\":%.4f,\"z_free\":%.4f,\"target\":%.3f,\"sleep_ns\":%d,"
            "\"fr_rate\":%.1f,\"fr_gflops\":%.6f,\"cl_rate\":%.1f,\"cl_gflops\":%.6f,"
            "\"mean_episode_us\":%.1f,\"pulses_per_8ms\":%.2f,\"launches\":%llu,"
            "\"tach\":%d,\"track\":%d,\"track_tight\":%d,\"useful_drop\":%d,\"engaged\":%d,"
            "\"cal_swallow\":%d,\"window\":%d,\"pass\":%d}\n\n",
            g_pulses, g_honour, g_sleep_shots, g_host_wait,
-           z, z_mean, z_free, target, sleep_ns,
+           z, z_mean, gputronic_check_window_mean(h), z_free, target, sleep_ns,
            fr_rate, fr_gflops, cl_rate, cl_gflops,
            mean_launch_us, pulses_per_8ms, (unsigned long long)pump.launches,
            pulses_ok, track_ok, track_tight, useful_drop, engaged,
@@ -621,12 +627,14 @@ static int mode_closedloop(int seconds) {
     if (rf) {
         fprintf(rf,
                 "pulses_cfg=%d honour=%s shots=%d host=%d "
-                "pulses=%llu z=%.4f z_mean=%.4f target=%.3f sleep=%d "
+                "pulses=%llu z=%.4f z_mean=%.4f z_cont=%.4f n_cont=%llu span_s=%.3f target=%.3f sleep=%d "
                 "fr_rate=%.1f fr_gflops=%.6f cl_rate=%.1f cl_gflops=%.6f "
                 "tach=%d track=%d useful_drop=%d model=%d cal_swallow=%d "
                 "window=%d mean_episode_us=%.1f pulses_per_8ms=%.2f launches=%llu PASS=%d\n",
                 g_pulses, g_honour, g_sleep_shots, g_host_wait,
-                pulses, z, z_mean, target, sleep_ns,
+                pulses, z, z_mean, gputronic_check_window_mean(h),
+                gputronic_check_window_samples(h), gputronic_check_window_span_s(h),
+                target, sleep_ns,
                 fr_rate, fr_gflops, cl_rate, cl_gflops,
                 pulses_ok, track_ok, useful_drop, model_ok, cal_swallow,
                 window_ok, mean_launch_us, pulses_per_8ms,

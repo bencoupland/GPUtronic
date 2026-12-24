@@ -911,6 +911,12 @@ struct GPUtronicHandle {
     double gold_stop_us;
     double guest_enter_seen_us[84];
     double guest_pulse_seen_us[84];
+    /* Check reporting. Control thread adds z_hat while z_win_on is set. */
+    volatile int z_win_on;
+    double z_win_sum;
+    unsigned long long z_win_n;
+    double z_win_t0_us;
+    double z_win_t1_us;
 };
 
 static volatile int g_signal_stop = 0;
@@ -1769,6 +1775,10 @@ static void* control_thread(void* arg) {
         h->h_ctrl->target_z = h->cfg.target_z;
         h->h_ctrl->z_raw = z_raw;
         h->h_ctrl->z_hat = z;
+        if (h->z_win_on) {
+            h->z_win_sum += (double)z;
+            h->z_win_n++;
+        }
         h->h_ctrl->dzdt_hat = h->dzdt_hat;
         h->h_ctrl->rate_ema = h->rate_ema;
         h->h_ctrl->z_cuda = h->z_c;
@@ -2526,6 +2536,41 @@ float gputronic_get_z(const GPUtronicHandle* h) {
     return (h && h->h_ctrl) ? h->h_ctrl->z_hat : 0.0f;
 }
 
+void gputronic_check_window_begin(GPUtronicHandle* h) {
+    if (!h) return;
+    h->z_win_on = 0;
+    __sync_synchronize();
+    h->z_win_sum = 0.0;
+    h->z_win_n = 0;
+    h->z_win_t0_us = now_us();
+    h->z_win_t1_us = h->z_win_t0_us;
+    __sync_synchronize();
+    h->z_win_on = 1;
+}
+
+void gputronic_check_window_end(GPUtronicHandle* h) {
+    if (!h || !h->z_win_on) return;
+    h->z_win_on = 0;
+    __sync_synchronize();
+    h->z_win_t1_us = now_us();
+    /* Let a tick that already saw the window finish its add. */
+    usleep(2000);
+}
+
+float gputronic_check_window_mean(const GPUtronicHandle* h) {
+    if (!h || h->z_win_n == 0) return 0.0f;
+    return (float)(h->z_win_sum / (double)h->z_win_n);
+}
+
+unsigned long long gputronic_check_window_samples(const GPUtronicHandle* h) {
+    return h ? h->z_win_n : 0ULL;
+}
+
+double gputronic_check_window_span_s(const GPUtronicHandle* h) {
+    if (!h || h->z_win_t1_us <= h->z_win_t0_us) return 0.0;
+    return (h->z_win_t1_us - h->z_win_t0_us) * 1e-6;
+}
+
 float gputronic_get_z_raw(const GPUtronicHandle* h) {
     return (h && h->h_ctrl) ? h->h_ctrl->z_raw : 0.0f;
 }
@@ -3092,8 +3137,10 @@ static int mode_closedloop_check(int seconds) {
             printf("[BASE] free-run window  pulse/s=%.1f\n", fr_rate);
         }
         if (s >= 4) {
+            if (z_n == 0) gputronic_check_window_begin(h);
             z_acc += gputronic_get_z(h);
             z_n++;
+            if (s == seconds - 1) gputronic_check_window_end(h);
             unsigned long long p0 = h->h_ctrl->total_work_pulses;
             double t0 = now_us();
             usleep(200000);
@@ -3104,6 +3151,7 @@ static int mode_closedloop_check(int seconds) {
             cl_n++;
         }
     }
+    gputronic_check_window_end(h);
 
     float z = gputronic_get_z(h);
     float rate = gputronic_get_rate(h);
@@ -3121,6 +3169,9 @@ static int mode_closedloop_check(int seconds) {
 
     printf("\n[CHECK] pulses=%llu z=%.3f z_mean=%.3f rate=%.1f n=%d\n",
            (unsigned long long)h->h_ctrl->total_work_pulses, z, z_mean, rate, n_now);
+    printf("[CHECK] z_mean=%.3f z_cont=%.3f n_check=%d n_cont=%llu span=%.3fs\n",
+           z_mean, gputronic_check_window_mean(h), z_n,
+           gputronic_check_window_samples(h), gputronic_check_window_span_s(h));
     printf("[CHECK] free-run %.1f pulse/s | closed %.1f pulse/s\n", fr_rate, cl_rate);
     printf("[CHECK] tach=%s z_sane=%s rate_sane=%s track=%s useful_drop=%s (err=%.3f)\n",
            pulses_ok ? "OK" : "FAIL", z_ok ? "OK" : "FAIL", rate_ok ? "OK" : "FAIL",
@@ -3128,9 +3179,12 @@ static int mode_closedloop_check(int seconds) {
 
     FILE* rf = fopen("results/gputronic_gold_closedloop_report.txt", "w");
     if (rf) {
-        fprintf(rf, "pulses=%llu z=%.4f z_mean=%.4f rate=%.1f active_sms=%d tach=%d track=%d "
+        fprintf(rf, "pulses=%llu z=%.4f z_mean=%.4f z_cont=%.4f n_cont=%llu span_s=%.3f "
+                    "rate=%.1f active_sms=%d tach=%d track=%d "
                     "fr_rate=%.1f cl_rate=%.1f useful_drop=%d PASS=%d\n",
-                (unsigned long long)h->h_ctrl->total_work_pulses, z, z_mean, rate, n_now,
+                (unsigned long long)h->h_ctrl->total_work_pulses, z, z_mean,
+                gputronic_check_window_mean(h), gputronic_check_window_samples(h),
+                gputronic_check_window_span_s(h), rate, n_now,
                 pulses_ok, track_ok, fr_rate, cl_rate, useful_drop, model_ok && pulses_ok);
         fclose(rf);
     }
