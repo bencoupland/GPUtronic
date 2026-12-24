@@ -176,6 +176,13 @@ float gputronic_get_z(const GPUtronicHandle* h);
 float gputronic_get_z_raw(const GPUtronicHandle* h);
 float gputronic_get_rate(const GPUtronicHandle* h);
 int gputronic_get_active_sms(const GPUtronicHandle* h);
+/* Check reporting only. Averages z_hat on every control tick from begin to end.
+ * Does not change the law, the gate, or the CSV. */
+void gputronic_check_window_begin(GPUtronicHandle* h);
+void gputronic_check_window_end(GPUtronicHandle* h);
+float gputronic_check_window_mean(const GPUtronicHandle* h);
+unsigned long long gputronic_check_window_samples(const GPUtronicHandle* h);
+double gputronic_check_window_span_s(const GPUtronicHandle* h);
 /* Two-sensor telemetry [F-16]. Tensor values are 0 when the sensor is off. */
 float gputronic_get_z_cuda(const GPUtronicHandle* h);
 float gputronic_get_z_tensor(const GPUtronicHandle* h);

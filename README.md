@@ -408,7 +408,7 @@ z_raw = rate_ref / (rate_ema + 1)
 
 Clamp to 0.3–10. The same form is used for the tensor counter. Before calibration, and while a table step is running, the published value is 1. If no window has arrived since a reset, the previous estimate is held.
 
-**Code.** `control_thread`. `gputronic_get_z_raw` returns `z_raw`. `gputronic_get_z` returns the filtered value from F-08.
+**Code.** `control_thread`. `gputronic_get_z_raw` returns `z_raw`. `gputronic_get_z` returns the filtered value from F-08. The Gold, Transfer, and Episode checks still gate on the sparse CHECK mean of that filtered value. Beside that mean they print `z_cont`, the mean of `z_hat` on every control tick from the first CHECK sample through the last CHECK sample. That print does not change the gate.
 
 ### Kalman filter [F-08]
 
