@@ -207,7 +207,11 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
 /* Test only. GPUTRONIC_UNIT_HOLD_US stretches one Gold unit before its pulse.
  * Unset, the symbol stays 0 and the kernel does not spin.
  * GPUTRONIC_UNIT_HOLD_CLEAR_AFTER_S, also test only, writes that symbol back
- * to 0 after the after-calibration hold has been on for that many seconds. */
+ * to 0 after the after-calibration hold has been on for that many seconds.
+ * GPUTRONIC_UNIT_HOLD_READMIT_CLEAR_S, also test only, clears the hold that
+ * many seconds after the second admission. GPUTRONIC_UNIT_HOLD_READMIT_RESTORE_S
+ * writes the after-calibration hold back after that second admission. Unset,
+ * both stay off. A later admission does not repeat them. */
 __device__ unsigned long long g_unit_hold_ns = 0;
 
 __device__ __forceinline__ unsigned long long gold_globaltimer_ns(void) {
@@ -806,6 +810,12 @@ struct GPUtronicHandle {
     double unit_hold_armed_us;
     double unit_hold_clear_after_s;
     int unit_hold_cleared;
+    int admit_seq;
+    double readmit_from_us;
+    double readmit_clear_s;
+    double readmit_restore_s;
+    int readmit_cleared;
+    int readmit_restored;
     cudaStream_t hold_stream;
     int hold_stream_on;
     double calibrate_until_us;
@@ -1079,6 +1089,14 @@ static void gold_build_table(GPUtronicHandle* h) {
         h->admitted = ad.admit;
         h->plant_off_s = 0.0;
         h->plant_watch_from_us = h->admitted ? now_us() : 0.0;
+        if (h->admitted) {
+            h->admit_seq++;
+            if (h->admit_seq >= 2) {
+                h->readmit_from_us = now_us();
+                h->readmit_cleared = 0;
+                h->readmit_restored = 0;
+            }
+        }
         printf("[CAL] admit=%d counts=%d rate_full=%.1f rate_low=%.1f scatter=%.1f windows=%d\n",
                h->admitted, counts, (double)h->rate_ref, rate_low, h->admit_scatter, h->sustain_n);
         /* The per-SM counters are device memory. A synchronous copy waits for
@@ -1499,6 +1517,43 @@ static void* control_thread(void* arg) {
                        h->unit_hold_clear_after_s);
             }
             h->unit_hold_cleared = 1;
+        }
+        if (h->admit_seq == 2 && h->readmit_from_us > 0.0 && h->hold_stream_on
+            && h->unit_hold_after_ns && h->readmit_clear_s > 0.0
+            && !h->readmit_cleared
+            && (t - h->readmit_from_us) >= h->readmit_clear_s * 1e6) {
+            unsigned long long zero = 0;
+            cudaError_t hold_err = cudaMemcpyToSymbolAsync(
+                g_unit_hold_ns, &zero, sizeof zero,
+                0, cudaMemcpyHostToDevice, h->hold_stream);
+            if (hold_err == cudaSuccess)
+                hold_err = cudaStreamSynchronize(h->hold_stream);
+            if (hold_err != cudaSuccess) {
+                fprintf(stderr, "[UNIT] readmit hold clear failed: %s\n",
+                        cudaGetErrorString(hold_err));
+            } else {
+                printf("[UNIT] hold cleared %.1f s after re-admission; test only\n",
+                       h->readmit_clear_s);
+            }
+            h->readmit_cleared = 1;
+        }
+        if (h->admit_seq == 2 && h->readmit_from_us > 0.0 && h->hold_stream_on
+            && h->unit_hold_after_ns && h->readmit_restore_s > 0.0
+            && h->readmit_cleared && !h->readmit_restored
+            && (t - h->readmit_from_us) >= h->readmit_restore_s * 1e6) {
+            cudaError_t hold_err = cudaMemcpyToSymbolAsync(
+                g_unit_hold_ns, &h->unit_hold_after_ns, sizeof h->unit_hold_after_ns,
+                0, cudaMemcpyHostToDevice, h->hold_stream);
+            if (hold_err == cudaSuccess)
+                hold_err = cudaStreamSynchronize(h->hold_stream);
+            if (hold_err != cudaSuccess) {
+                fprintf(stderr, "[UNIT] readmit hold restore failed: %s\n",
+                        cudaGetErrorString(hold_err));
+            } else {
+                printf("[UNIT] hold restored %.1f s after re-admission; test only\n",
+                       h->readmit_restore_s);
+            }
+            h->readmit_restored = 1;
         }
         if (h->calibrated && h->admitted && h->open_loop_sms < 0) {
             GPUtronicLawSilence sl;
@@ -2229,6 +2284,16 @@ int gputronic_start(GPUtronicHandle* h) {
             if (clear && *clear && h->unit_hold_after_ns) {
                 h->unit_hold_clear_after_s = atof(clear);
                 if (h->unit_hold_clear_after_s < 0.0) h->unit_hold_clear_after_s = 0.0;
+            }
+            const char* rclear = getenv("GPUTRONIC_UNIT_HOLD_READMIT_CLEAR_S");
+            if (rclear && *rclear && h->unit_hold_after_ns) {
+                h->readmit_clear_s = atof(rclear);
+                if (h->readmit_clear_s < 0.0) h->readmit_clear_s = 0.0;
+            }
+            const char* rrestore = getenv("GPUTRONIC_UNIT_HOLD_READMIT_RESTORE_S");
+            if (rrestore && *rrestore && h->unit_hold_after_ns) {
+                h->readmit_restore_s = atof(rrestore);
+                if (h->readmit_restore_s < 0.0) h->readmit_restore_s = 0.0;
             }
         }
         {
