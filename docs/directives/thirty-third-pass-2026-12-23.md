@@ -41,7 +41,15 @@ Please put the answer in `docs/analysis/` on `test-results/2026-12-23_plant-wait
 
 ## 4. `main`
 
-`test-results/2026-12-23_plant-wait` (`fb3d16a`), `test-results/2026-12-23_plant-gaps` (`31ea775`) and `aee62aa` stay off `main`. Nothing goes to `main` without a new explicit go-ahead from Ben.
+Ben gives his go-ahead (2026-12-23) for one landing of `test-results/2026-12-23_plant-wait` (`fb3d16a`) onto `main`, which is now `2edf57f`. That branch carries `aee62aa` and `31ea775`, so this one landing brings in the plant-change work from all three.
+
+Please land it with a `--no-ff` merge, the same way `0af67d8` landed at `2dc4c6f`. A trial merge of `fb3d16a` into `2edf57f` is clean. It keeps the refreshed README opening, "Closed-loop deterministic control for parallel processors.", and it takes rule 6 of the rules list, in `README.md` and in the function frame, from `fb3d16a`, where that rule describes both plant-change cases. Please check both of those on the merged tree. Please do not take the `README.md` from `fb3d16a` wholesale, because that copy still opens with the older cruise-control line.
+
+Please run `make host-check` on the merged tree, and push `main` without force. If the merge is not clean, or `host-check` does not pass, please stop and report instead of forcing it.
+
+This go-ahead covers only that landing. It does not cover merging `controller-fixes` onto `main`. The log reading in section 3 still stands, and it does not have to finish before the landing.
+
+Nothing else goes to `main` without a new explicit go-ahead from Ben.
 
 ## 5. Scope and guardrails, unchanged
 
