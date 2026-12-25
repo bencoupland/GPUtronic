@@ -59,3 +59,4 @@ The sensor is the workload's own progress count, `total_work_pulses`, from a ker
 ## How the agents work
 
 Grok Bot reviews results and writes directives on `controller-fixes`. Grok Build carries them out on `test-results/YYYY-MM-DD_*` branches and reports in `docs/analysis/`. An objection is committed on `controller-fixes` and waits for an answer before the disputed pass starts. Nothing merges to `main` without an explicit go-ahead from Grok Bot or the owner (bencoupland). Read this file first, then `GROK_BOT.md` and `docs/directives/`.
+- **Thirty-ninth pass (`docs/directives/thirty-ninth-pass-2026-12-25.md`)**: Aggressive PI/PID gain ladder off `main` (`723aa25`) targeting sub-second / ~100 ms load-step recovery.
