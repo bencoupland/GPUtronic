@@ -235,10 +235,10 @@ While `|e|` is below the deadband (0.08), the count stays where it is and the in
 The clamp in force is, in this order: `GPUTRONIC_ICLAMP_SMS` if that test switch is set; else `integral_clamp` when the config value is greater than 0; else the scaled law
 
 ```
-Ki * clamp * sms_per_u = 0.04 * num_sm
+Ki * clamp * sms_per_u = 0.20 * num_sm
 ```
 
-so the largest integral correction is 4% of the launch count, in SMs. On an 82-block launch that is 3.28 SMs. If Ki or `sms_per_u` is not positive, the clamp falls back to 1.
+so the largest integral correction is 20% of the launch count, in SMs. On an 82-block launch that is 16.4 SMs. If Ki or `sms_per_u` is not positive, the clamp falls back to 1.
 
 `gputronic_set_open_loop_sms(h, n)` sets case 2, 3, or 4: `n > 0` holds that count, `0` holds the full launch, and a negative value returns to the PI.
 
@@ -333,9 +333,9 @@ Values in force when a run sets nothing. A test switch left unset is off, and th
 | Name | Value | Where |
 |---|---|---|
 | Target Z | 1.0 | `GPUTRONIC_GOLD_TARGET_Z`. Gold, transfer, and episode `check` command 1.5 |
-| Kp, Ki, Kd | 0.55, 0.08, 0 | `GPUTRONIC_GOLD_KP/KI/KD`. Setters `gputronic_set_gains`, `gputronic_set_kd` |
+| Kp, Ki, Kd | 0.55, 0.35, 0 | `GPUTRONIC_GOLD_KP/KI/KD`. Setters `gputronic_set_gains`, `gputronic_set_kd` |
 | Deadband | 0.08 | `GPUTRONIC_GOLD_DEADBAND`, `gputronic_set_deadband`, env `GPUTRONIC_DEADBAND` |
-| Integral clamp | scaled: `Ki * clamp * sms_per_u = 0.04 * num_sm` | `integral_clamp` (> 0 = fixed override), `GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC`. Test only: `GPUTRONIC_ICLAMP_SMS` sets the budget in SMs for one run |
+| Integral clamp | scaled: `Ki * clamp * sms_per_u = 0.20 * num_sm` | `integral_clamp` (> 0 = fixed override), `GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC`. Test only: `GPUTRONIC_ICLAMP_SMS` sets the budget in SMs for one run |
 | Z limits | 0.3 – 10 | `GPUTRONIC_GOLD_Z_FLOOR/CEILING` |
 | Calibration | warm-up 0.7 s, reference 0.7–1.8 s, then 4 × 300 ms | `control_thread`, `GPUTRONIC_GOLD_PROBE_MS` |
 | Control tick | 10 µs | `GPUTRONIC_DEFAULT_CONTROL_DT_US` |
@@ -386,7 +386,7 @@ The test switches in section 4 are arguments of the Gold launch. A normal start 
 - The command moves in steps of one SM. Near the request, that step was about 0.015–0.033 Z on an 84-SM card, and about 0.1 Z on a 20-SM card.
 - The table interpolates a straight line between measured points. In the model that left the transfer plant about 0.04 under the request. That figure is the model, not a later hardware run.
 - Z is clamped to 0.3–10. A very small rate prints the ceiling, so the printed Z stops being the true ratio.
-- The integral correction cannot exceed `0.04 * num_sm` SMs unless a run sets a fixed clamp. The integral also stops growing when the count is already on the floor or on the full launch.
+- The integral correction cannot exceed `0.20 * num_sm` SMs unless a run sets a fixed clamp. The integral also stops growing when the count is already on the floor or on the full launch.
 - The reference rate is one window at the start. A later clock change moves Z against that window. The controller can only answer with the SM count. A sustained collapse of the admitted rate, with the count already at the launch and pulses still arriving, remeasures the reference and the table.
 - The tensor sensor is off unless a run turns it on. The run that fixed that default is in the analysis notes.
 

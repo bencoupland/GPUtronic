@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 /* Same fraction as GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC. Gold static_asserts them equal. */
-#define GPUTRONIC_LAW_INTEGRAL_SMS_FRAC 0.04f
+#define GPUTRONIC_LAW_INTEGRAL_SMS_FRAC 0.20f
 
 typedef struct {
     float z_hat;
@@ -22,7 +22,7 @@ void gputronic_law_kalman_update(GPUtronicLawKalman* k, float z_meas, float dt);
 /* 1 when GPUTRONIC_ICLAMP_SMS is set and positive. */
 int gputronic_law_iclamp_sms_env(float* sms_out);
 
-/* Config clamp if integral_clamp > 0, else the scaled 4% law, else 1.
+/* Config clamp if integral_clamp > 0, else the scaled 20% law, else 1.
  * A valid SM override wins. */
 float gputronic_law_iclamp(float ki, float sms_per_u, int num_sm,
                            float integral_clamp, int sms_override_valid,
