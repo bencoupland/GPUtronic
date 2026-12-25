@@ -41,23 +41,25 @@ extern "C" {
 #define GPUTRONIC_DEFAULT_MAX_SLEEP_NS 500000
 #define GPUTRONIC_DEFAULT_BASE_SLEEP_NS 5
 
-/* Controller defaults. Kp and Ki unchanged. Calibration [F-09] measures a rate-vs-SM table at
+/* Controller defaults. Calibration [F-09] measures a rate-vs-SM table at
  * calibration and sets the feed-forward SM count (n_ff) and sms_per_u (local
  * slope) from it. The law is two-sided around n_ff:
  *   u = Kp*e + Ki*I - Kd*dZ/dt,  n = n_ff - u*sms_per_u,  e = target - Z
  * Home is Z = 1: full launch, the loop out of the way. The gold, transfer, and
  * episode check gates command 1.5, because those gates pass only when the
- * closed rate falls below 90% of free run. */
+ * closed rate falls below 90% of free run.
+ * Thirty-eighth pass, results branch only: Ki 0.35 and integral fraction 0.20.
+ * main stays at Ki 0.08 and fraction 0.04 until a landing is asked for. */
 #define GPUTRONIC_GOLD_TARGET_Z 1.0f
 #define GPUTRONIC_GOLD_KP 0.55f
-#define GPUTRONIC_GOLD_KI 0.08f
+#define GPUTRONIC_GOLD_KI 0.35f
 #define GPUTRONIC_GOLD_KD 0.0f   /* see function frame note; 0 = dZ/dt logged only */
 /* Integral clamp. 0 = scale after calibration so the integral's largest correction,
  * Ki * clamp * sms_per_u (in SMs), equals GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC of the device
- * SM count (84 SMs -> ~3.4 SMs, 20 SMs -> 0.8 SM). Set integral_clamp > 0 in the config
+ * SM count (84 SMs -> ~16.8 SMs, 20 SMs -> 4 SMs). Set integral_clamp > 0 in the config
  * to override with a fixed value. Was a fixed 1.0. */
 #define GPUTRONIC_GOLD_INTEGRAL_CLAMP 0.0f
-#define GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC 0.04f
+#define GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC 0.20f
 #define GPUTRONIC_GOLD_DEADBAND 0.08f   /* NEXT.md A3; 0.015 let the count walk on the 5080. GPUTRONIC_DEADBAND overrides */
 #define GPUTRONIC_GOLD_PROBE_MS 300   /* per calibration point */
 #define GPUTRONIC_GOLD_SENSOR_HYSTERESIS 0.02f  /* [F-16] */

@@ -119,9 +119,9 @@ static void test_anti_windup_holds_integral(void) {
 
 static void test_iclamp_scaled(void) {
     /* Ki 0.08, sms_per_u 30, 82 SMs, no override, config clamp 0.
-     * 0.04 * 82 / (0.08 * 30) = 1.3666668 (0x3faeeef0). */
+     * 0.20 * 82 / (0.08 * 30) = 6.8333335 (0x40daaaab). */
     float c = gputronic_law_iclamp(0.08f, 30.0f, 82, 0.0f, 0, 0.0f);
-    expect_bits("scaled", c, 0x3faeeef0u);
+    expect_bits("scaled", c, 0x40daaaabu);
     float fixed = gputronic_law_iclamp(0.08f, 30.0f, 82, 1.25f, 0, 0.0f);
     expect_bits("config", fixed, bits(1.25f));
     float over = gputronic_law_iclamp(0.08f, 30.0f, 82, 1.25f, 1, 15.0f);

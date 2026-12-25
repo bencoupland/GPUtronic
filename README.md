@@ -27,7 +27,7 @@ Where the work is tracked: [`ROADMAP.md`](ROADMAP.md), standing instructions in 
 | **Sensing contract** | Each workload names its own unit of progress and adds finished units to `total_work_pulses` with `atomicAdd`, never a plain store. A kernel that follows the contract publishes in batches about once per 1 ms from a register or shared memory, one mapped add per block per interval, so the inner pass stays off the mapped word. |
 | **Side count** | One word per launched block, written only by that block's thread 0, with the units that block finished. The host sums it and compares it with the mapped pulses. The comparison is the absolute gap. |
 | **Admission** | After calibration, the loop is admitted only when at least two counts were measured, the lower count's rate is positive, and the drop from the full-launch rate to the lower rate is larger than the measured scatter. Otherwise the controller stays at the launch count with the integral at zero. |
-| **Control law** | Plain C in `include/gputronic_law.h` and `src/gputronic_law.c`, called by the Gold control thread and testable on the CPU with `make host-check`. A PI loop on Z, where Z is the reference rate divided by the current rate. Defaults: Kp 0.55, Ki 0.08, Kd 0, deadband 0.08, launch 82, floor 2. |
+| **Control law** | Plain C in `include/gputronic_law.h` and `src/gputronic_law.c`, called by the Gold control thread and testable on the CPU with `make host-check`. A PI loop on Z, where Z is the reference rate divided by the current rate. Defaults on this results branch: Kp 0.55, Ki 0.35, Kd 0, deadband 0.08, launch 82, floor 2. `main` still has Ki 0.08. |
 | **Silence hold** | Silence follows the time since the last pulse increase. A control tick that saw no new pulses does not run the PI. After 2 ms of that gap the count and the integral stay held. The count returns to the launch, and the integral to 0, only after the gap is longer than 40 ms and longer than the longest completed pulse gap seen since admission. The hold does not wait for an 8 ms window, so a late control tick cannot move the count before the gap is seen. |
 | **Plant change** | After admission, if pulses are still arriving, the command is already the launch, and `rate_ema` stays below one quarter of `rate_ref` for 0.25 s, the controller prints `[PLANT]`, measures `rate_ref` and the table again, and runs the same admission rule. Silence does not start this remeasurement. |
 
@@ -144,11 +144,11 @@ Three mistakes that look like a working controller until you measure the work:
 
 The controller works in both directions around a starting SM count measured at calibration: below target it turns SMs off, above target it turns them back on. If Z is within 0.08 of the target, the SM count stays put and the integral does not move. Temperature stays with the driver. The 8 µs scale in the list above is a reason the sleep-duration control was dropped. Adjusting Kp does not fix a control that cannot move the speed smoothly.
 
-On this 5080, 2026-10-12, with the tensor sensor off and that 0.08 band, Gold, transfer, and episode `check` all passed. One 30 s closed-loop run held mean Z at 1.47, and about 85% of the last 20 s was 47 or 48 SMs. That run was on the build before the launch reserved two SMs. On the build in this tree the three checks passed again, with the test switches off: mean Z 1.484 on Gold, 1.448 on transfer, and 1.484 on episode. Kp is 0.55 and Ki is 0.08. The sleep tables in the next section are the old actuator. They are not this controller.
+On this 5080, 2026-10-12, with the tensor sensor off and that 0.08 band, Gold, transfer, and episode `check` all passed. One 30 s closed-loop run held mean Z at 1.47, and about 85% of the last 20 s was 47 or 48 SMs. That run was on the build before the launch reserved two SMs. On the build in this tree the three checks passed again, with the test switches off: mean Z 1.484 on Gold, 1.448 on transfer, and 1.484 on episode. Those October checks used Kp 0.55 and Ki 0.08. The sleep tables in the next section are the old actuator. They are not this controller.
 
 ## What it does on this machine
 
-Hardware of record: RTX 5080 (GB203, 84 SMs), CUDA 12.8. A passing check means the counter works and the rate moves the right way when the SM count changes. Mean Z a bit under 1.5 means the loop settled near the request. The gains stay at Kp 0.55 and Ki 0.08. More of the day's numbers are in `STATUS.md`.
+Hardware of record: RTX 5080 (GB203, 84 SMs), CUDA 12.8. A passing check means the counter works and the rate moves the right way when the SM count changes. Mean Z a bit under 1.5 means the loop settled near the request. On this results branch the gains are Kp 0.55 and Ki 0.35. `main` still has Ki 0.08. More of the day's numbers are in `STATUS.md`.
 
 On 2026-09-23 the three checks passed on the SM-count control. Closed-loop average Z was about 1.36–1.38. Turning the request back to full speed returned the rate to the unthrottled run.
 
@@ -524,10 +524,10 @@ While `|e|` is below the deadband (0.08), the count stays where it is and the in
 The clamp in force is, in this order: `GPUTRONIC_ICLAMP_SMS` if that test switch is set; else `integral_clamp` when the config value is greater than 0; else the scaled law
 
 ```
-Ki * clamp * sms_per_u = 0.04 * num_sm
+Ki * clamp * sms_per_u = 0.20 * num_sm
 ```
 
-so the largest integral correction is 4% of the launch count, in SMs. On an 82-block launch that is 3.28 SMs. If Ki or `sms_per_u` is not positive, the clamp falls back to 1.
+so the largest integral correction is 20% of the launch count, in SMs. On an 82-block launch that is 16.4 SMs. If Ki or `sms_per_u` is not positive, the clamp falls back to 1.
 
 `gputronic_set_open_loop_sms(h, n)` sets case 2, 3, or 4: `n > 0` holds that count, `0` holds the full launch, and a negative value returns to the PI.
 
@@ -622,9 +622,9 @@ Values in force when a run sets nothing. A test switch left unset is off, and th
 | Name | Value | Where |
 |---|---|---|
 | Target Z | 1.0 | `GPUTRONIC_GOLD_TARGET_Z`. Gold, transfer, and episode `check` command 1.5 |
-| Kp, Ki, Kd | 0.55, 0.08, 0 | `GPUTRONIC_GOLD_KP/KI/KD`. Setters `gputronic_set_gains`, `gputronic_set_kd` |
+| Kp, Ki, Kd | 0.55, 0.35, 0 | `GPUTRONIC_GOLD_KP/KI/KD`. Setters `gputronic_set_gains`, `gputronic_set_kd` |
 | Deadband | 0.08 | `GPUTRONIC_GOLD_DEADBAND`, `gputronic_set_deadband`, env `GPUTRONIC_DEADBAND` |
-| Integral clamp | scaled: `Ki * clamp * sms_per_u = 0.04 * num_sm` | `integral_clamp` (> 0 = fixed override), `GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC`. Test only: `GPUTRONIC_ICLAMP_SMS` sets the budget in SMs for one run |
+| Integral clamp | scaled: `Ki * clamp * sms_per_u = 0.20 * num_sm` | `integral_clamp` (> 0 = fixed override), `GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC`. Test only: `GPUTRONIC_ICLAMP_SMS` sets the budget in SMs for one run |
 | Z limits | 0.3 – 10 | `GPUTRONIC_GOLD_Z_FLOOR/CEILING` |
 | Calibration | warm-up 0.7 s, reference 0.7–1.8 s, then 4 × 300 ms | `control_thread`, `GPUTRONIC_GOLD_PROBE_MS` |
 | Control tick | 10 µs | `GPUTRONIC_DEFAULT_CONTROL_DT_US` |
@@ -675,7 +675,7 @@ The test switches in section 4 are arguments of the Gold launch. A normal start 
 - The command moves in steps of one SM. Near the request, that step was about 0.015–0.033 Z on an 84-SM card, and about 0.1 Z on a 20-SM card.
 - The table interpolates a straight line between measured points. In the model that left the transfer plant about 0.04 under the request. That figure is the model, not a later hardware run.
 - Z is clamped to 0.3–10. A very small rate prints the ceiling, so the printed Z stops being the true ratio.
-- The integral correction cannot exceed `0.04 * num_sm` SMs unless a run sets a fixed clamp. The integral also stops growing when the count is already on the floor or on the full launch.
+- The integral correction cannot exceed `0.20 * num_sm` SMs unless a run sets a fixed clamp. The integral also stops growing when the count is already on the floor or on the full launch.
 - The reference rate is one window at the start. A later clock change moves Z against that window. The controller can only answer with the SM count. A sustained collapse of the admitted rate, with the count already at the launch and pulses still arriving, remeasures the reference and the table.
 - The tensor sensor is off unless a run turns it on. The run that fixed that default is in the analysis notes.
 
