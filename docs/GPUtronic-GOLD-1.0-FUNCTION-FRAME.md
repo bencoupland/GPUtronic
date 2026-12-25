@@ -333,7 +333,7 @@ Values in force when a run sets nothing. A test switch left unset is off, and th
 | Name | Value | Where |
 |---|---|---|
 | Target Z | 1.0 | `GPUTRONIC_GOLD_TARGET_Z`. Gold, transfer, and episode `check` command 1.5 |
-| Kp, Ki, Kd | 0.55, 0.35, 0 | `GPUTRONIC_GOLD_KP/KI/KD`. Setters `gputronic_set_gains`, `gputronic_set_kd` |
+| Kp, Ki, Kd | 0.55, 0.35, 0 | `GPUTRONIC_GOLD_KP/KI/KD`. Setters `gputronic_set_gains`, `gputronic_set_kd`. Test only: `GPUTRONIC_KP`, `GPUTRONIC_KI`, `GPUTRONIC_KD` override one run. Unset keeps the compiled gains. A `run` CLI Kp or Ki still wins |
 | Deadband | 0.08 | `GPUTRONIC_GOLD_DEADBAND`, `gputronic_set_deadband`, env `GPUTRONIC_DEADBAND` |
 | Integral clamp | scaled: `Ki * clamp * sms_per_u = 0.20 * num_sm` | `integral_clamp` (> 0 = fixed override), `GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC`. Test only: `GPUTRONIC_ICLAMP_SMS` sets the budget in SMs for one run |
 | Z limits | 0.3 – 10 | `GPUTRONIC_GOLD_Z_FLOOR/CEILING` |

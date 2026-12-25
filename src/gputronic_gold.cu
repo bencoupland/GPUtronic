@@ -186,6 +186,8 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
  * GPUTRONIC_ICLAMP_SMS sets the integral clamp in SMs for one run. Unset
  * keeps the scaled law. GPUTRONIC_RATE_WIN_US sets the rate window in
  * microseconds for one run. Unset keeps 8000 (8 ms). Floor 500, cap 100000.
+ * GPUTRONIC_KP, GPUTRONIC_KI, and GPUTRONIC_KD override the compiled gains
+ * for one run. Unset keeps 0.55, 0.35, and 0. A `run` CLI Kp or Ki wins.
  * The 0.70/0.30 mix stays. GPUTRONIC_OPEN_SCHED is a host test, off by
  * default. fullwidth and noise then read a loadfile-format schedule
  * (t_ms scale, optional active_sms). Unset keeps scale 1.0 and the launch
@@ -968,6 +970,38 @@ void gputronic_config_gold(GPUtronicConfig* cfg) {
     if (ev && *ev) {
         float db = (float)atof(ev);
         if (db >= 0.0f && db < 1.0f) cfg->deadband = db;
+    }
+    /* Test only. Unset keeps the compiled Kp, Ki, and Kd.
+     * A later CLI Kp/Ki on `run` still wins over these. */
+    {
+        int gain_set = 0;
+        ev = getenv("GPUTRONIC_KP");
+        if (ev && *ev) {
+            float v = (float)atof(ev);
+            if (v >= 0.0f && v < 20.0f) {
+                cfg->kp = v;
+                gain_set = 1;
+            }
+        }
+        ev = getenv("GPUTRONIC_KI");
+        if (ev && *ev) {
+            float v = (float)atof(ev);
+            if (v >= 0.0f && v < 20.0f) {
+                cfg->ki = v;
+                gain_set = 1;
+            }
+        }
+        ev = getenv("GPUTRONIC_KD");
+        if (ev && *ev) {
+            float v = (float)atof(ev);
+            if (v >= 0.0f && v < 5.0f) {
+                cfg->kd = v;
+                gain_set = 1;
+            }
+        }
+        if (gain_set)
+            printf("[GAIN] Kp=%.4f Ki=%.4f Kd=%.4f (unset keeps compiled defaults)\n",
+                   cfg->kp, cfg->ki, cfg->kd);
     }
     ev = getenv("GPUTRONIC_RESERVE_SMS");
     if (ev && *ev) cfg->reserve_sms = atoi(ev) < 0 ? 0 : atoi(ev);
@@ -2859,12 +2893,14 @@ void gputronic_print_status(const GPUtronicHandle* h, int elapsed_s) {
 
 /* ---- Command-line modes [F-13] ---- */
 
-static int mode_run(int duration_s, float target, float kp, float ki) {
+static int mode_run(int duration_s, float target, int have_kp, float kp, int have_ki, float ki) {
     GPUtronicConfig cfg;
     gputronic_config_gold(&cfg);
     cfg.target_z = target;
-    cfg.kp = kp;
-    cfg.ki = ki;
+    /* CLI Kp/Ki win when `run` was given them. Otherwise keep the config,
+     * including a test-only GPUTRONIC_KP / GPUTRONIC_KI override. */
+    if (have_kp) cfg.kp = kp;
+    if (have_ki) cfg.ki = ki;
     cfg.csv_path = "results/gputronic_gold_run.csv";
 
     GPUtronicHandle* h = gputronic_create(&cfg);
@@ -3630,6 +3666,7 @@ static void usage(const char* argv0) {
     printf("    GPUTRONIC_CTRL_CACHE=1\n");
     printf("    GPUTRONIC_CTRL_CACHE_US=1000   # cache period, only with CTRL_CACHE=1\n");
     printf("    GPUTRONIC_RATE_WIN_US=8000     # rate window, us; unset keeps 8 ms\n");
+    printf("    GPUTRONIC_KP / KI / KD         # test only; unset keeps compiled gains\n");
     printf("    GPUTRONIC_ICLAMP_SMS=6         # clamp in SMs; unset keeps the scaled law\n");
     printf("    GPUTRONIC_IDLE_WORK=1          # idle blocks do the work and add to the one total\n");
     printf("    GPUTRONIC_TARGET_Z=<z>         # loadfile/loadstep only; unset keeps 1.0\n");
@@ -3747,26 +3784,40 @@ int main(int argc, char** argv) {
     float z = GPUTRONIC_GOLD_TARGET_Z;
     float kp = GPUTRONIC_GOLD_KP;
     float ki = GPUTRONIC_GOLD_KI;
+    int have_kp = 0;
+    int have_ki = 0;
 
     if (strcmp(mode, "run") == 0) {
         if (argc >= 3) sec = atoi(argv[2]);
         if (argc >= 4) z = (float)atof(argv[3]);
-        if (argc >= 5) kp = (float)atof(argv[4]);
-        if (argc >= 6) ki = (float)atof(argv[5]);
+        if (argc >= 5) {
+            kp = (float)atof(argv[4]);
+            have_kp = 1;
+        }
+        if (argc >= 6) {
+            ki = (float)atof(argv[5]);
+            have_ki = 1;
+        }
     } else {
         /* first arg might be seconds */
         int maybe = atoi(mode);
         if (maybe > 0) {
             sec = maybe;
             if (argc >= 3) z = (float)atof(argv[2]);
-            if (argc >= 4) kp = (float)atof(argv[3]);
-            if (argc >= 5) ki = (float)atof(argv[4]);
+            if (argc >= 4) {
+                kp = (float)atof(argv[3]);
+                have_kp = 1;
+            }
+            if (argc >= 5) {
+                ki = (float)atof(argv[4]);
+                have_ki = 1;
+            }
         } else {
             usage(argv[0]);
             return 1;
         }
     }
     if (sec <= 0) sec = 30;
-    return mode_run(sec, z, kp, ki);
+    return mode_run(sec, z, have_kp, kp, have_ki, ki);
 }
 #endif /* GPUTRONIC_NO_MAIN */
