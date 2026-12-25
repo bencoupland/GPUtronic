@@ -226,11 +226,13 @@ After the table, admission decides whether the PI may run. The full-launch rate 
 
 ```
 e = target_z - Z
-u = Kp*e + Ki*I - Kd*dZ/dt
+e_p = e - deadband    if e > 0
+e_p = e + deadband    otherwise
+u = Kp*e_p + Ki*I - Kd*dZ/dt
 n = round(n_ff - u * sms_per_u)
 ```
 
-While `|e|` is below the deadband (0.08), the count stays where it is and the integral does not change. Outside the deadband the integral steps by `e * dt`, then stops at `±integral_clamp`. If that trial count is below the floor while `e` is positive, or above the full launch while `e` is negative, the integral is left unchanged for that tick. After the update, `n` is clamped to the floor through the launch count.
+While `|e|` is below the deadband (0.08), the count stays where it is and the integral does not change. At `|e|` equal to the deadband, `e_p` is 0, so the proportional term starts from zero and then ramps as `|e|` grows. Outside the deadband the integral still steps by the raw `e * dt`, then stops at `±integral_clamp`. If that trial count is below the floor while `e` is positive, or above the full launch while `e` is negative, the integral is left unchanged for that tick. After the update, `n` is clamped to the floor through the launch count.
 
 The clamp in force is, in this order: `GPUTRONIC_ICLAMP_SMS` if that test switch is set; else `integral_clamp` when the config value is greater than 0; else the scaled law
 

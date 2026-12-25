@@ -68,11 +68,12 @@ static void test_deadband_holds(void) {
 }
 
 static void test_positive_error_drops(void) {
-    /* target 1.5, z 1.30, dt 1e-5, integral 0 -> n_cmd 53, integral 0x360637bf */
+    /* target 1.5, z 1.30, dt 1e-5, integral 0.
+     * err_p = 0.12, u_p = 0.066, n_cmd 54, integral 0x360637bf */
     GPUtronicLawPi s = base_pi();
     s.z = 1.30f;
     gputronic_law_pi_tick(&s, 1e-5f);
-    expect_int("drop n", s.n_cmd, 53);
+    expect_int("drop n", s.n_cmd, 54);
     expect_bits("drop i", s.integral, 0x360637bfu);
     expect_int("drop err sign", s.error > 0.0f, 1);
     expect_int("drop moves", (int)s.st_moves, 1);
@@ -81,23 +82,24 @@ static void test_positive_error_drops(void) {
 }
 
 static void test_negative_error_raises(void) {
-    /* target 1.5, z 1.70, dt 1e-5, integral 0 -> n_cmd 59, integral 0xb60637bf */
+    /* target 1.5, z 1.70, dt 1e-5, integral 0.
+     * err_p = -0.12, u_p = -0.066, n_cmd 58, integral 0xb60637bf */
     GPUtronicLawPi s = base_pi();
     s.z = 1.70f;
     gputronic_law_pi_tick(&s, 1e-5f);
-    expect_int("raise n", s.n_cmd, 59);
+    expect_int("raise n", s.n_cmd, 58);
     expect_bits("raise i", s.integral, 0xb60637bfu);
     expect_int("raise err sign", s.error < 0.0f, 1);
     expect_int("raise moves", (int)s.st_moves, 1);
 }
 
 static void test_integral_clamps(void) {
-    /* error 0.5, dt 1, integral 0.9, iclamp 1 -> integral 1, n_cmd 45 */
+    /* error 0.5, dt 1, integral 0.9, iclamp 1 -> integral 1, n_cmd 47 */
     GPUtronicLawPi s = base_pi();
     s.z = 1.0f;
     s.integral = 0.9f;
     gputronic_law_pi_tick(&s, 1.0f);
-    expect_int("clamp n", s.n_cmd, 45);
+    expect_int("clamp n", s.n_cmd, 47);
     expect_bits("clamp i", s.integral, 0x3f800000u);
     expect_int("clamp rail", (int)s.st_rail, 1);
     expect_int("clamp iupd", (int)s.st_int_upd, 1);
@@ -111,10 +113,49 @@ static void test_anti_windup_holds_integral(void) {
     s.z = 1.0f; /* error 0.5 */
     s.held_sms = 3;
     gputronic_law_pi_tick(&s, 0.01f);
-    expect_int("sat n", s.n_cmd, -19);
+    expect_int("sat n", s.n_cmd, -15);
     expect_bits("sat i", s.integral, 0x00000000u);
     expect_int("sat iupd", (int)s.st_int_upd, 0);
     expect_int("sat p only", (int)s.st_p_only, 1);
+}
+
+static void test_smooth_deadband_p(void) {
+    /* 0.25 is exact in binary, so |error| == deadband is exact. */
+    GPUtronicLawPi s = base_pi();
+    s.target_z = 1.0f;
+    s.deadband = 0.25f;
+    s.z = 0.75f; /* error 0.25 */
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("edge+ p", s.last_p_term, 0x00000000u);
+    expect_int("edge+ skip", (int)s.st_db_skip, 0);
+
+    s = base_pi();
+    s.target_z = 1.0f;
+    s.deadband = 0.25f;
+    s.z = 1.25f; /* error -0.25 */
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("edge- p", s.last_p_term, 0x00000000u);
+
+    s = base_pi();
+    s.target_z = 1.0f;
+    s.deadband = 0.25f;
+    s.z = 0.70f; /* error 0.30, err_p just under 0.05, u_p bits 0x3ce147b2 */
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("ramp near p", s.last_p_term, 0x3ce147b2u);
+
+    s = base_pi();
+    s.target_z = 1.0f;
+    s.deadband = 0.25f;
+    s.z = 0.50f; /* error 0.50, err_p 0.25, u_p 0.1375 = 0x3e0ccccd */
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("ramp far p", s.last_p_term, 0x3e0ccccdu);
+
+    s = base_pi();
+    s.target_z = 1.0f;
+    s.deadband = 0.25f;
+    s.z = 1.30f; /* error just under -0.30, u_p bits 0xbce147a0 */
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("ramp neg p", s.last_p_term, 0xbce147a0u);
 }
 
 static void test_iclamp_scaled(void) {
@@ -383,6 +424,7 @@ static void test_fit_table(void) {
 
 int main(void) {
     test_deadband_holds();
+    test_smooth_deadband_p();
     test_positive_error_drops();
     test_negative_error_raises();
     test_integral_clamps();

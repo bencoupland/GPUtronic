@@ -63,7 +63,10 @@ void gputronic_law_pi_tick(GPUtronicLawPi* s, float dt) {
     s->st_ticks++;
     if (fabsf(error) < s->deadband) s->st_db_skip++;
     if (fabsf(error) >= s->deadband) {
-        float u_p = s->kp * error - s->kd * s->dzdt_hat;
+        /* Shift the proportional error by the deadband so P is 0 at the
+         * edge and ramps outside it. The integral still uses raw error. */
+        float err_p = (error > 0.0f) ? (error - s->deadband) : (error + s->deadband);
+        float u_p = s->kp * err_p - s->kd * s->dzdt_hat;
         s->last_p_term = u_p;
         float i_new = s->integral + error * dt;
         if (i_new > s->iclamp) i_new = s->iclamp;

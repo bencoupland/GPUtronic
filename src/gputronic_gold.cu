@@ -781,7 +781,7 @@ struct GPUtronicHandle {
     unsigned long long st_moves;     /* ticks where the SM count changed */
     unsigned long long st_p_only;    /* SM-count changes with the integral unchanged */
     unsigned long long last_win_pulses; /* pulses in the last closed 8 ms window */
-    float last_p_term;               /* Kp*e - Kd*dZ/dt on the last PI tick */
+    float last_p_term;               /* Kp*e_p - Kd*dZ/dt on the last PI tick */
     int calibrated;
     int admitted;            /* 0 until the table is accepted; refused stays 0 */
     double sustain_sum;
@@ -1720,10 +1720,12 @@ static void* control_thread(void* arg) {
         } else {
             /*
              * Two-sided PI(D) around the starting count [F-10]:
-             *   u = Kp*e + Ki*I - Kd*dZ/dt,  n = n_ff - u*sms_per_u.
+             *   e_p = e - deadband if e > 0, else e + deadband
+             *   u = Kp*e_p + Ki*I - Kd*dZ/dt,  n = n_ff - u*sms_per_u.
              * The arithmetic is gputronic_law_pi_tick. Inside the deadband
-             * the count is held and the integral frozen. Anti-windup clamps
-             * I, and does not integrate further into a saturated actuator.
+             * the count is held and the integral frozen. Outside it, P uses
+             * the shifted error and the integral still uses raw e. Anti-windup
+             * clamps I, and does not integrate further into a saturated actuator.
              */
             {
                 GPUtronicLawPi s;
