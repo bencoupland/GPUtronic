@@ -232,6 +232,8 @@ n = round(n_ff - u * sms_per_u)
 
 While `|e|` is below the deadband (0.08), the count stays where it is and the integral does not change. Outside the deadband the integral steps by `e * dt`, then stops at `±integral_clamp`. If that trial count is below the floor while `e` is positive, or above the full launch while `e` is negative, the integral is left unchanged for that tick. After the update, `n` is clamped to the floor through the launch count.
 
+Two test switches are off unless a run sets them. `GPUTRONIC_SMOOTH_DB=1` uses the error shifted by the deadband for the proportional term, so P is 0 at the edge and ramps outside it. The integral still uses the raw error. `GPUTRONIC_SLEW_SMS` and `GPUTRONIC_SLEW_MS` cap how fast `active_sms` can change. Credit refills on every PI tick and is capped at one step. While the applied count is still walking toward the requested count, the integral still updates, unless the trial count sat past the floor or the launch in the error's direction. Unset, the hard deadband stays and the SM command stays unlimited. Silence release and a plant-change recalibration still set the count directly.
+
 The clamp in force is, in this order: `GPUTRONIC_ICLAMP_SMS` if that test switch is set; else `integral_clamp` when the config value is greater than 0; else the scaled law
 
 ```
@@ -335,6 +337,8 @@ Values in force when a run sets nothing. A test switch left unset is off, and th
 | Target Z | 1.0 | `GPUTRONIC_GOLD_TARGET_Z`. Gold, transfer, and episode `check` command 1.5 |
 | Kp, Ki, Kd | 0.55, 0.35, 0 | `GPUTRONIC_GOLD_KP/KI/KD`. Setters `gputronic_set_gains`, `gputronic_set_kd`. Test only: `GPUTRONIC_KP`, `GPUTRONIC_KI`, `GPUTRONIC_KD` override one run. Unset keeps the compiled gains. A `run` CLI Kp or Ki still wins |
 | Deadband | 0.08 | `GPUTRONIC_GOLD_DEADBAND`, `gputronic_set_deadband`, env `GPUTRONIC_DEADBAND` |
+| Smooth deadband | off | Test only: `GPUTRONIC_SMOOTH_DB=1` shifts the proportional error by the deadband. The integral still uses the raw error. Unset keeps the hard deadband |
+| SM slew limit | off | Test only: `GPUTRONIC_SLEW_SMS` and `GPUTRONIC_SLEW_MS` cap how fast `active_sms` can change. Unset leaves the command unlimited. While the count is slewing, the integral still updates unless the floor or the launch is saturated in the error's direction |
 | Integral clamp | scaled: `Ki * clamp * sms_per_u = 0.20 * num_sm` | `integral_clamp` (> 0 = fixed override), `GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC`. Test only: `GPUTRONIC_ICLAMP_SMS` sets the budget in SMs for one run |
 | Z limits | 0.3 – 10 | `GPUTRONIC_GOLD_Z_FLOOR/CEILING` |
 | Calibration | warm-up 0.7 s, reference 0.7–1.8 s, then 4 × 300 ms | `control_thread`, `GPUTRONIC_GOLD_PROBE_MS` |

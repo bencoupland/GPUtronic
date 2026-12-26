@@ -3705,6 +3705,8 @@ static void usage(const char* argv0) {
     printf("    GPUTRONIC_CTRL_CACHE_US=1000   # cache period, only with CTRL_CACHE=1\n");
     printf("    GPUTRONIC_RATE_WIN_US=8000     # rate window, us; unset keeps 8 ms\n");
     printf("    GPUTRONIC_KP / KI / KD         # test only; unset keeps compiled gains\n");
+    printf("    GPUTRONIC_SMOOTH_DB=1          # test only; unset keeps the hard deadband\n");
+    printf("    GPUTRONIC_SLEW_SMS / SLEW_MS   # test only; unset leaves the SM command unlimited\n");
     printf("    GPUTRONIC_ICLAMP_SMS=6         # clamp in SMs; unset keeps the scaled law\n");
     printf("    GPUTRONIC_IDLE_WORK=1          # idle blocks do the work and add to the one total\n");
     printf("    GPUTRONIC_TARGET_Z=<z>         # loadfile/loadstep only; unset keeps 1.0\n");
