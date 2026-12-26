@@ -2,7 +2,7 @@
 
 | File / dir | Notes |
 |------------|--------|
-| `GPUtronic-GOLD-1.0-FUNCTION-FRAME.md` | Function list. Control section updated 2026-09-23 for the SM count. |
+| `GPUtronic-GOLD-1.0-FUNCTION-FRAME.md` | Function list. Matches the landed law: Ki 0.35, integral clamp 20% of the launch, smooth deadband and SM slew off unless set. |
 | `GOLD-1.0.0-release-post.md` | Launch note |
 | `GOLD-1.0.0-x-thread.md` | X thread draft |
 | `GPUtronic-essay.md` | Project philosophy essay |

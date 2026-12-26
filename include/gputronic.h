@@ -48,15 +48,14 @@ extern "C" {
  * Home is Z = 1: full launch, the loop out of the way. The gold, transfer, and
  * episode check gates command 1.5, because those gates pass only when the
  * closed rate falls below 90% of free run.
- * Thirty-eighth pass, results branch only: Ki 0.35 and integral fraction 0.20.
- * main stays at Ki 0.08 and fraction 0.04 until a landing is asked for. */
+ * Compiled defaults on this tree: Ki 0.35 and integral fraction 0.20. */
 #define GPUTRONIC_GOLD_TARGET_Z 1.0f
 #define GPUTRONIC_GOLD_KP 0.55f
 #define GPUTRONIC_GOLD_KI 0.35f
 #define GPUTRONIC_GOLD_KD 0.0f   /* see function frame note; 0 = dZ/dt logged only */
 /* Integral clamp. 0 = scale after calibration so the integral's largest correction,
- * Ki * clamp * sms_per_u (in SMs), equals GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC of the device
- * SM count (84 SMs -> ~16.8 SMs, 20 SMs -> 4 SMs). Set integral_clamp > 0 in the config
+ * Ki * clamp * sms_per_u (in SMs), equals GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC of the
+ * launch count (82-block launch -> 16.4 SMs). Set integral_clamp > 0 in the config
  * to override with a fixed value. Was a fixed 1.0. */
 #define GPUTRONIC_GOLD_INTEGRAL_CLAMP 0.0f
 #define GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC 0.20f
