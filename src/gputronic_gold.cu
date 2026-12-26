@@ -191,8 +191,10 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
  * GPUTRONIC_SMOOTH_DB=1 shifts the proportional error by the deadband.
  * Unset keeps the hard deadband. The integral still uses the raw error.
  * GPUTRONIC_SLEW_SMS and GPUTRONIC_SLEW_MS cap how fast active_sms can
- * change. Unset leaves the command unlimited. Silence release and a
- * plant-change recalibration still set the count directly.
+ * change. Unset leaves the command unlimited. While the count is slewing,
+ * the integral still updates unless the floor or the launch is saturated
+ * in the error's direction. Silence release and a plant-change
+ * recalibration still set the count directly.
  * The 0.70/0.30 mix stays. GPUTRONIC_OPEN_SCHED is a host test, off by
  * default. fullwidth and noise then read a loadfile-format schedule
  * (t_ms scale, optional active_sms). Unset keeps scale 1.0 and the launch

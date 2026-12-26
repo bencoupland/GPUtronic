@@ -101,11 +101,10 @@ void gputronic_law_pi_tick(GPUtronicLawPi* s, float dt) {
             if (delta < -allow) delta = -allow;
             n_cmd = held + delta;
             if (delta != 0) s->slew_credit -= (float)(delta < 0 ? -delta : delta);
-            /* The actuator has not reached the requested count. Do not
-             * wind the integral further in the direction the error wants. */
-            if (n_cmd != want &&
-                ((error > 0.0f && n_cmd > want) || (error < 0.0f && n_cmd < want)))
-                s->integral = i_before;
+            /* Slew is a rate limit, not a rail. The integral already
+             * stayed put when the trial count sat past the floor or the
+             * launch in the error's direction. An intermediate count
+             * still winds. */
         }
     }
     int i_changed = fabsf(s->integral - i_before) > 1e-6f;

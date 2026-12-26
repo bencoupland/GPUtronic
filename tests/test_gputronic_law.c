@@ -101,9 +101,10 @@ static void test_smooth_deadband_p(void) {
     expect_bits("ramp i", s.integral, 0x360637bfu);
 }
 
-static void test_slew_limits_and_holds_integral(void) {
+static void test_slew_limits_and_winds_integral(void) {
     /* Hard law, z 1.30, asks for 53 from 56. Slew 1 SM / 4 ms allows 55.
-     * The unmet request freezes the integral. */
+     * The unmet request still winds the integral. The same tick without
+     * slew updates the integral to 0x360637bf. */
     GPUtronicLawPi s = base_pi();
     s.slew_sms = 1;
     s.slew_s = 0.004f;
@@ -112,21 +113,24 @@ static void test_slew_limits_and_holds_integral(void) {
     s.held_sms = 56;
     gputronic_law_pi_tick(&s, 1e-5f);
     expect_int("slew1 n", s.n_cmd, 55);
-    expect_bits("slew1 i", s.integral, 0x00000000u);
-    expect_int("slew1 iupd", (int)s.st_int_upd, 0);
+    expect_bits("slew1 i", s.integral, 0x360637bfu);
+    expect_int("slew1 iupd", (int)s.st_int_upd, 1);
     expect_int("slew1 moves", (int)s.st_moves, 1);
 
     s.held_sms = s.n_cmd;
-    /* 1 ms ticks refill 0.25 SM. Three ticks stay short of the next SM. */
+    /* 1 ms ticks refill 0.25 SM. Three ticks stay short of the next SM.
+     * Each of those ticks still adds error * dt to the integral. */
     for (int i = 0; i < 3; i++) {
         gputronic_law_pi_tick(&s, 0.001f);
         s.held_sms = s.n_cmd;
     }
     expect_int("slew wait n", s.n_cmd, 55);
+    expect_int("slew wait iupd", (int)s.st_int_upd, 4);
     gputronic_law_pi_tick(&s, 0.001f);
     expect_int("slew2 n", s.n_cmd, 54);
 
-    /* A request below the floor stays inside [floor, launch]. */
+    /* A request below the floor stays inside [floor, launch], and the
+     * integral stays put because the physical rail is saturated. */
     s = base_pi();
     s.slew_sms = 1;
     s.slew_s = 0.004f;
@@ -138,6 +142,7 @@ static void test_slew_limits_and_holds_integral(void) {
     gputronic_law_pi_tick(&s, 0.01f);
     expect_int("slew floor n", s.n_cmd, 2);
     expect_bits("slew floor i", s.integral, 0x00000000u);
+    expect_int("slew floor iupd", (int)s.st_int_upd, 0);
 }
 
 static void test_positive_error_drops(void) {
@@ -457,7 +462,7 @@ static void test_fit_table(void) {
 int main(void) {
     test_deadband_holds();
     test_smooth_deadband_p();
-    test_slew_limits_and_holds_integral();
+    test_slew_limits_and_winds_integral();
     test_positive_error_drops();
     test_negative_error_raises();
     test_integral_clamps();
