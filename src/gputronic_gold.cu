@@ -188,6 +188,11 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
  * microseconds for one run. Unset keeps 8000 (8 ms). Floor 500, cap 100000.
  * GPUTRONIC_KP, GPUTRONIC_KI, and GPUTRONIC_KD override the compiled gains
  * for one run. Unset keeps 0.55, 0.35, and 0. A `run` CLI Kp or Ki wins.
+ * GPUTRONIC_SMOOTH_DB=1 shifts the proportional error by the deadband.
+ * Unset keeps the hard deadband. The integral still uses the raw error.
+ * GPUTRONIC_SLEW_SMS and GPUTRONIC_SLEW_MS cap how fast active_sms can
+ * change. Unset leaves the command unlimited. Silence release and a
+ * plant-change recalibration still set the count directly.
  * The 0.70/0.30 mix stays. GPUTRONIC_OPEN_SCHED is a host test, off by
  * default. fullwidth and noise then read a loadfile-format schedule
  * (t_ms scale, optional active_sms). Unset keeps scale 1.0 and the launch
@@ -784,6 +789,10 @@ struct GPUtronicHandle {
     unsigned long long st_p_only;    /* SM-count changes with the integral unchanged */
     unsigned long long last_win_pulses; /* pulses in the last closed 8 ms window */
     float last_p_term;               /* Kp*e - Kd*dZ/dt on the last PI tick */
+    int smooth_db;                   /* test: 1 shifts P by the deadband */
+    int slew_sms;                    /* test: max SMs per slew step; 0 off */
+    float slew_s;                    /* test: seconds per slew step */
+    float slew_credit;               /* SMs the limiter may still apply */
     int calibrated;
     int admitted;            /* 0 until the table is accepted; refused stays 0 */
     double sustain_sum;
@@ -1003,6 +1012,8 @@ void gputronic_config_gold(GPUtronicConfig* cfg) {
             printf("[GAIN] Kp=%.4f Ki=%.4f Kd=%.4f (unset keeps compiled defaults)\n",
                    cfg->kp, cfg->ki, cfg->kd);
     }
+    /* Shape switches are applied on the handle after create. Defaults stay
+     * the landed hard deadband and an unlimited SM command. */
     ev = getenv("GPUTRONIC_RESERVE_SMS");
     if (ev && *ev) cfg->reserve_sms = atoi(ev) < 0 ? 0 : atoi(ev);
     /* Test only. Unset keeps 64 threads. Capped at 1024 so the pulse
@@ -1784,6 +1795,10 @@ static void* control_thread(void* arg) {
                 s.st_p_only = h->st_p_only;
                 s.n_cmd = 0;
                 s.error = 0.0f;
+                s.smooth_db = h->smooth_db;
+                s.slew_sms = h->slew_sms;
+                s.slew_s = h->slew_s;
+                s.slew_credit = h->slew_credit;
                 gputronic_law_pi_tick(&s, dt);
                 error = s.error;
                 n_cmd = s.n_cmd;
@@ -1795,6 +1810,7 @@ static void* control_thread(void* arg) {
                 h->st_rail = s.st_rail;
                 h->st_moves = s.st_moves;
                 h->st_p_only = s.st_p_only;
+                h->slew_credit = s.slew_credit;
             }
         }
         h->st_loop++;
@@ -2035,6 +2051,23 @@ GPUtronicHandle* gputronic_create(const GPUtronicConfig* cfg_in) {
     h->open_loop_sms = -1;
     h->held_sms = h->cfg.num_sm;
     h->n_ff = (float)h->cfg.num_sm;
+    {
+        const char* shape = getenv("GPUTRONIC_SMOOTH_DB");
+        if (shape && *shape && atoi(shape)) h->smooth_db = 1;
+        shape = getenv("GPUTRONIC_SLEW_SMS");
+        if (shape && *shape) {
+            int n = atoi(shape);
+            if (n > 0 && n <= h->cfg.num_sm) h->slew_sms = n;
+        }
+        shape = getenv("GPUTRONIC_SLEW_MS");
+        if (shape && *shape) {
+            float ms = (float)atof(shape);
+            if (ms > 0.0f && ms <= 1000.0f) h->slew_s = ms * 0.001f;
+        }
+        if (h->slew_sms > 0 && h->slew_s <= 0.0f) h->slew_s = 0.004f;
+        if (h->slew_s > 0.0f && h->slew_sms <= 0) h->slew_sms = 1;
+        if (h->slew_sms > 0) h->slew_credit = (float)h->slew_sms;
+    }
     h->sms_per_u = 1.0f / 0.03f;   /* placeholder until the calibration table [F-09] */
     gold_set_iclamp(h);
     /* Tensor sensor only runs inside the self-test kernel, and wmma needs sm_70+. */
@@ -2053,6 +2086,9 @@ GPUtronicHandle* gputronic_create(const GPUtronicConfig* cfg_in) {
            h->cfg.threads_per_block);
     printf("[LAW] target_z=%.2f Kp=%.3f Ki=%.4f Kd=%.4f deadband=%.3f width-actuator two-sided\n",
            h->cfg.target_z, h->cfg.kp, h->cfg.ki, h->cfg.kd, h->cfg.deadband);
+    if (h->smooth_db || h->slew_sms > 0)
+        printf("[SHAPE] smooth_db=%d slew_sms=%d slew_ms=%.3f integral=raw-e\n",
+               h->smooth_db, h->slew_sms, h->slew_s * 1000.0f);
     printf("[LOOP] dt=%d us (%.0f kHz) active_sms=%d floor=%d\n\n",
            h->cfg.control_dt_us, 1000.0 / h->cfg.control_dt_us, h->cfg.num_sm,
            GPUTRONIC_SM_FLOOR);
