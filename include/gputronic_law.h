@@ -52,6 +52,10 @@ typedef struct {
     unsigned long long st_p_only;
     int n_cmd;
     float error;
+    int smooth_db;     /* 1: P uses e shifted by the deadband; I still uses raw e */
+    int slew_sms;      /* max SMs per slew step; 0 leaves the command unlimited */
+    float slew_s;      /* seconds allowed for one slew step; 0 disables the limiter */
+    float slew_credit; /* SMs the limiter may still apply; persisted across ticks */
 } GPUtronicLawPi;
 
 /* One closed-loop tick. Does not apply the caller's final floor clamp.

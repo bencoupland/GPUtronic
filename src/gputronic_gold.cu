@@ -186,6 +186,15 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
  * GPUTRONIC_ICLAMP_SMS sets the integral clamp in SMs for one run. Unset
  * keeps the scaled law. GPUTRONIC_RATE_WIN_US sets the rate window in
  * microseconds for one run. Unset keeps 8000 (8 ms). Floor 500, cap 100000.
+ * GPUTRONIC_KP, GPUTRONIC_KI, and GPUTRONIC_KD override the compiled gains
+ * for one run. Unset keeps 0.55, 0.35, and 0. A `run` CLI Kp or Ki wins.
+ * GPUTRONIC_SMOOTH_DB=1 shifts the proportional error by the deadband.
+ * Unset keeps the hard deadband. The integral still uses the raw error.
+ * GPUTRONIC_SLEW_SMS and GPUTRONIC_SLEW_MS cap how fast active_sms can
+ * change. Unset leaves the command unlimited. While the count is slewing,
+ * the integral still updates unless the floor or the launch is saturated
+ * in the error's direction. Silence release and a plant-change
+ * recalibration still set the count directly.
  * The 0.70/0.30 mix stays. GPUTRONIC_OPEN_SCHED is a host test, off by
  * default. fullwidth and noise then read a loadfile-format schedule
  * (t_ms scale, optional active_sms). Unset keeps scale 1.0 and the launch
@@ -782,6 +791,10 @@ struct GPUtronicHandle {
     unsigned long long st_p_only;    /* SM-count changes with the integral unchanged */
     unsigned long long last_win_pulses; /* pulses in the last closed 8 ms window */
     float last_p_term;               /* Kp*e - Kd*dZ/dt on the last PI tick */
+    int smooth_db;                   /* test: 1 shifts P by the deadband */
+    int slew_sms;                    /* test: max SMs per slew step; 0 off */
+    float slew_s;                    /* test: seconds per slew step */
+    float slew_credit;               /* SMs the limiter may still apply */
     int calibrated;
     int admitted;            /* 0 until the table is accepted; refused stays 0 */
     double sustain_sum;
@@ -969,6 +982,40 @@ void gputronic_config_gold(GPUtronicConfig* cfg) {
         float db = (float)atof(ev);
         if (db >= 0.0f && db < 1.0f) cfg->deadband = db;
     }
+    /* Test only. Unset keeps the compiled Kp, Ki, and Kd.
+     * A later CLI Kp/Ki on `run` still wins over these. */
+    {
+        int gain_set = 0;
+        ev = getenv("GPUTRONIC_KP");
+        if (ev && *ev) {
+            float v = (float)atof(ev);
+            if (v >= 0.0f && v < 20.0f) {
+                cfg->kp = v;
+                gain_set = 1;
+            }
+        }
+        ev = getenv("GPUTRONIC_KI");
+        if (ev && *ev) {
+            float v = (float)atof(ev);
+            if (v >= 0.0f && v < 20.0f) {
+                cfg->ki = v;
+                gain_set = 1;
+            }
+        }
+        ev = getenv("GPUTRONIC_KD");
+        if (ev && *ev) {
+            float v = (float)atof(ev);
+            if (v >= 0.0f && v < 5.0f) {
+                cfg->kd = v;
+                gain_set = 1;
+            }
+        }
+        if (gain_set)
+            printf("[GAIN] Kp=%.4f Ki=%.4f Kd=%.4f (unset keeps compiled defaults)\n",
+                   cfg->kp, cfg->ki, cfg->kd);
+    }
+    /* Shape switches are applied on the handle after create. Defaults stay
+     * the landed hard deadband and an unlimited SM command. */
     ev = getenv("GPUTRONIC_RESERVE_SMS");
     if (ev && *ev) cfg->reserve_sms = atoi(ev) < 0 ? 0 : atoi(ev);
     /* Test only. Unset keeps 64 threads. Capped at 1024 so the pulse
@@ -1750,6 +1797,10 @@ static void* control_thread(void* arg) {
                 s.st_p_only = h->st_p_only;
                 s.n_cmd = 0;
                 s.error = 0.0f;
+                s.smooth_db = h->smooth_db;
+                s.slew_sms = h->slew_sms;
+                s.slew_s = h->slew_s;
+                s.slew_credit = h->slew_credit;
                 gputronic_law_pi_tick(&s, dt);
                 error = s.error;
                 n_cmd = s.n_cmd;
@@ -1761,6 +1812,7 @@ static void* control_thread(void* arg) {
                 h->st_rail = s.st_rail;
                 h->st_moves = s.st_moves;
                 h->st_p_only = s.st_p_only;
+                h->slew_credit = s.slew_credit;
             }
         }
         h->st_loop++;
@@ -2001,6 +2053,23 @@ GPUtronicHandle* gputronic_create(const GPUtronicConfig* cfg_in) {
     h->open_loop_sms = -1;
     h->held_sms = h->cfg.num_sm;
     h->n_ff = (float)h->cfg.num_sm;
+    {
+        const char* shape = getenv("GPUTRONIC_SMOOTH_DB");
+        if (shape && *shape && atoi(shape)) h->smooth_db = 1;
+        shape = getenv("GPUTRONIC_SLEW_SMS");
+        if (shape && *shape) {
+            int n = atoi(shape);
+            if (n > 0 && n <= h->cfg.num_sm) h->slew_sms = n;
+        }
+        shape = getenv("GPUTRONIC_SLEW_MS");
+        if (shape && *shape) {
+            float ms = (float)atof(shape);
+            if (ms > 0.0f && ms <= 1000.0f) h->slew_s = ms * 0.001f;
+        }
+        if (h->slew_sms > 0 && h->slew_s <= 0.0f) h->slew_s = 0.004f;
+        if (h->slew_s > 0.0f && h->slew_sms <= 0) h->slew_sms = 1;
+        if (h->slew_sms > 0) h->slew_credit = (float)h->slew_sms;
+    }
     h->sms_per_u = 1.0f / 0.03f;   /* placeholder until the calibration table [F-09] */
     gold_set_iclamp(h);
     /* Tensor sensor only runs inside the self-test kernel, and wmma needs sm_70+. */
@@ -2019,6 +2088,9 @@ GPUtronicHandle* gputronic_create(const GPUtronicConfig* cfg_in) {
            h->cfg.threads_per_block);
     printf("[LAW] target_z=%.2f Kp=%.3f Ki=%.4f Kd=%.4f deadband=%.3f width-actuator two-sided\n",
            h->cfg.target_z, h->cfg.kp, h->cfg.ki, h->cfg.kd, h->cfg.deadband);
+    if (h->smooth_db || h->slew_sms > 0)
+        printf("[SHAPE] smooth_db=%d slew_sms=%d slew_ms=%.3f integral=raw-e\n",
+               h->smooth_db, h->slew_sms, h->slew_s * 1000.0f);
     printf("[LOOP] dt=%d us (%.0f kHz) active_sms=%d floor=%d\n\n",
            h->cfg.control_dt_us, 1000.0 / h->cfg.control_dt_us, h->cfg.num_sm,
            GPUTRONIC_SM_FLOOR);
@@ -2859,12 +2931,14 @@ void gputronic_print_status(const GPUtronicHandle* h, int elapsed_s) {
 
 /* ---- Command-line modes [F-13] ---- */
 
-static int mode_run(int duration_s, float target, float kp, float ki) {
+static int mode_run(int duration_s, float target, int have_kp, float kp, int have_ki, float ki) {
     GPUtronicConfig cfg;
     gputronic_config_gold(&cfg);
     cfg.target_z = target;
-    cfg.kp = kp;
-    cfg.ki = ki;
+    /* CLI Kp/Ki win when `run` was given them. Otherwise keep the config,
+     * including a test-only GPUTRONIC_KP / GPUTRONIC_KI override. */
+    if (have_kp) cfg.kp = kp;
+    if (have_ki) cfg.ki = ki;
     cfg.csv_path = "results/gputronic_gold_run.csv";
 
     GPUtronicHandle* h = gputronic_create(&cfg);
@@ -3630,6 +3704,7 @@ static void usage(const char* argv0) {
     printf("    GPUTRONIC_CTRL_CACHE=1\n");
     printf("    GPUTRONIC_CTRL_CACHE_US=1000   # cache period, only with CTRL_CACHE=1\n");
     printf("    GPUTRONIC_RATE_WIN_US=8000     # rate window, us; unset keeps 8 ms\n");
+    printf("    GPUTRONIC_KP / KI / KD         # test only; unset keeps compiled gains\n");
     printf("    GPUTRONIC_ICLAMP_SMS=6         # clamp in SMs; unset keeps the scaled law\n");
     printf("    GPUTRONIC_IDLE_WORK=1          # idle blocks do the work and add to the one total\n");
     printf("    GPUTRONIC_TARGET_Z=<z>         # loadfile/loadstep only; unset keeps 1.0\n");
@@ -3747,26 +3822,40 @@ int main(int argc, char** argv) {
     float z = GPUTRONIC_GOLD_TARGET_Z;
     float kp = GPUTRONIC_GOLD_KP;
     float ki = GPUTRONIC_GOLD_KI;
+    int have_kp = 0;
+    int have_ki = 0;
 
     if (strcmp(mode, "run") == 0) {
         if (argc >= 3) sec = atoi(argv[2]);
         if (argc >= 4) z = (float)atof(argv[3]);
-        if (argc >= 5) kp = (float)atof(argv[4]);
-        if (argc >= 6) ki = (float)atof(argv[5]);
+        if (argc >= 5) {
+            kp = (float)atof(argv[4]);
+            have_kp = 1;
+        }
+        if (argc >= 6) {
+            ki = (float)atof(argv[5]);
+            have_ki = 1;
+        }
     } else {
         /* first arg might be seconds */
         int maybe = atoi(mode);
         if (maybe > 0) {
             sec = maybe;
             if (argc >= 3) z = (float)atof(argv[2]);
-            if (argc >= 4) kp = (float)atof(argv[3]);
-            if (argc >= 5) ki = (float)atof(argv[4]);
+            if (argc >= 4) {
+                kp = (float)atof(argv[3]);
+                have_kp = 1;
+            }
+            if (argc >= 5) {
+                ki = (float)atof(argv[4]);
+                have_ki = 1;
+            }
         } else {
             usage(argv[0]);
             return 1;
         }
     }
     if (sec <= 0) sec = 30;
-    return mode_run(sec, z, kp, ki);
+    return mode_run(sec, z, have_kp, kp, have_ki, ki);
 }
 #endif /* GPUTRONIC_NO_MAIN */

@@ -60,10 +60,26 @@ void gputronic_law_pi_tick(GPUtronicLawPi* s, float dt) {
     int n_cmd = s->held_sms;
     if (n_cmd < floor_n || n_cmd > N) n_cmd = N;
     float i_before = s->integral;
+    int slew_on = s->slew_sms > 0 && s->slew_s > 0.0f;
     s->st_ticks++;
+    /* Credit refills on every PI tick, including a deadband hold, and is
+     * capped at one step so idle time cannot bank a multi-SM jump. */
+    if (slew_on) {
+        if (dt > 0.0f)
+            s->slew_credit += (float)s->slew_sms * dt / s->slew_s;
+        if (s->slew_credit > (float)s->slew_sms)
+            s->slew_credit = (float)s->slew_sms;
+        if (s->slew_credit < 0.0f) s->slew_credit = 0.0f;
+    }
     if (fabsf(error) < s->deadband) s->st_db_skip++;
     if (fabsf(error) >= s->deadband) {
-        float u_p = s->kp * error - s->kd * s->dzdt_hat;
+        /* Smooth deadband: P is 0 at the edge and ramps outside it.
+         * The integral still uses the raw error. A 10 us tick cannot
+         * turn that integral step into a multi-SM jump. */
+        float err_p = error;
+        if (s->smooth_db)
+            err_p = (error > 0.0f) ? (error - s->deadband) : (error + s->deadband);
+        float u_p = s->kp * err_p - s->kd * s->dzdt_hat;
         s->last_p_term = u_p;
         float i_new = s->integral + error * dt;
         if (i_new > s->iclamp) i_new = s->iclamp;
@@ -75,6 +91,21 @@ void gputronic_law_pi_tick(GPUtronicLawPi* s, float dt) {
         float u = u_p + s->ki * s->integral;
         float nf = s->n_ff - u * s->sms_per_u;
         n_cmd = (int)floorf(nf + 0.5f);
+        if (slew_on) {
+            int held = s->held_sms;
+            if (held < floor_n || held > N) held = N;
+            int want = n_cmd < floor_n ? floor_n : (n_cmd > N ? N : n_cmd);
+            int allow = (int)floorf(s->slew_credit);
+            int delta = want - held;
+            if (delta > allow) delta = allow;
+            if (delta < -allow) delta = -allow;
+            n_cmd = held + delta;
+            if (delta != 0) s->slew_credit -= (float)(delta < 0 ? -delta : delta);
+            /* Slew is a rate limit, not a rail. The integral already
+             * stayed put when the trial count sat past the floor or the
+             * launch in the error's direction. An intermediate count
+             * still winds. */
+        }
     }
     int i_changed = fabsf(s->integral - i_before) > 1e-6f;
     if (i_changed) s->st_int_upd++;

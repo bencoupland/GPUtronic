@@ -67,6 +67,84 @@ static void test_deadband_holds(void) {
     expect_int("db2 skip", (int)s.st_db_skip, 2);
 }
 
+static void test_smooth_deadband_p(void) {
+    /* 0.25 is exact in binary, so |error| == deadband is exact.
+     * P is 0 at the edge. The integral still uses the raw error. */
+    GPUtronicLawPi s = base_pi();
+    s.smooth_db = 1;
+    s.target_z = 1.0f;
+    s.deadband = 0.25f;
+    s.z = 0.75f; /* error 0.25 */
+    s.held_sms = 56;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("edge+ p", s.last_p_term, 0x00000000u);
+    expect_int("edge+ n", s.n_cmd, 56);
+    expect_int("edge+ iupd", (int)s.st_int_upd, 1);
+
+    s = base_pi();
+    s.smooth_db = 1;
+    s.target_z = 1.0f;
+    s.deadband = 0.25f;
+    s.z = 1.25f; /* error -0.25 */
+    s.held_sms = 56;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("edge- p", s.last_p_term, 0x00000000u);
+    expect_int("edge- n", s.n_cmd, 56);
+
+    /* Just outside, P uses the shifted error. z 1.30, error 0.20,
+     * err_p 0.12, u_p 0.066, n_cmd 54. Raw-e P would have asked for 53. */
+    s = base_pi();
+    s.smooth_db = 1;
+    s.z = 1.30f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_int("ramp n", s.n_cmd, 54);
+    expect_bits("ramp i", s.integral, 0x360637bfu);
+}
+
+static void test_slew_limits_and_winds_integral(void) {
+    /* Hard law, z 1.30, asks for 53 from 56. Slew 1 SM / 4 ms allows 55.
+     * The unmet request still winds the integral. The same tick without
+     * slew updates the integral to 0x360637bf. */
+    GPUtronicLawPi s = base_pi();
+    s.slew_sms = 1;
+    s.slew_s = 0.004f;
+    s.slew_credit = 1.0f;
+    s.z = 1.30f;
+    s.held_sms = 56;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_int("slew1 n", s.n_cmd, 55);
+    expect_bits("slew1 i", s.integral, 0x360637bfu);
+    expect_int("slew1 iupd", (int)s.st_int_upd, 1);
+    expect_int("slew1 moves", (int)s.st_moves, 1);
+
+    s.held_sms = s.n_cmd;
+    /* 1 ms ticks refill 0.25 SM. Three ticks stay short of the next SM.
+     * Each of those ticks still adds error * dt to the integral. */
+    for (int i = 0; i < 3; i++) {
+        gputronic_law_pi_tick(&s, 0.001f);
+        s.held_sms = s.n_cmd;
+    }
+    expect_int("slew wait n", s.n_cmd, 55);
+    expect_int("slew wait iupd", (int)s.st_int_upd, 4);
+    gputronic_law_pi_tick(&s, 0.001f);
+    expect_int("slew2 n", s.n_cmd, 54);
+
+    /* A request below the floor stays inside [floor, launch], and the
+     * integral stays put because the physical rail is saturated. */
+    s = base_pi();
+    s.slew_sms = 1;
+    s.slew_s = 0.004f;
+    s.slew_credit = 1.0f;
+    s.n_ff = 3.0f;
+    s.sms_per_u = 80.0f;
+    s.z = 1.0f;
+    s.held_sms = 3;
+    gputronic_law_pi_tick(&s, 0.01f);
+    expect_int("slew floor n", s.n_cmd, 2);
+    expect_bits("slew floor i", s.integral, 0x00000000u);
+    expect_int("slew floor iupd", (int)s.st_int_upd, 0);
+}
+
 static void test_positive_error_drops(void) {
     /* target 1.5, z 1.30, dt 1e-5, integral 0 -> n_cmd 53, integral 0x360637bf */
     GPUtronicLawPi s = base_pi();
@@ -383,6 +461,8 @@ static void test_fit_table(void) {
 
 int main(void) {
     test_deadband_holds();
+    test_smooth_deadband_p();
+    test_slew_limits_and_winds_integral();
     test_positive_error_drops();
     test_negative_error_raises();
     test_integral_clamps();
