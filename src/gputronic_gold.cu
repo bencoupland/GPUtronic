@@ -190,6 +190,11 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
  * for one run. Unset keeps 1.0, 1.5, and 0. A `run` CLI Kp or Ki wins.
  * GPUTRONIC_SMOOTH_DB=1 shifts the proportional error by the deadband.
  * Unset keeps the hard deadband. The integral still uses the raw error.
+ * GPUTRONIC_I_UNWIND=<k> scales the integral increment by k when error
+ * and integral have opposite signs. Unset keeps 1. GPUTRONIC_I_IN_DB=1
+ * keeps P at 0 inside the deadband and still integrates the raw error,
+ * then slews the count from that integral. Unset freezes the integral
+ * and holds the count inside the deadband.
  * The compiled SM slew is 1 SM per 4 ms. GPUTRONIC_SLEW_SMS and
  * GPUTRONIC_SLEW_MS override that cap for one run. Setting either one to 0
  * turns the limiter off and leaves the command unlimited. While the count
@@ -796,6 +801,8 @@ struct GPUtronicHandle {
     int slew_sms;                    /* max SMs per slew step; 0 off */
     float slew_s;                    /* seconds per slew step */
     float slew_credit;               /* SMs the limiter may still apply */
+    float i_unwind;                  /* test: opposing-sign integral scale; 0 keeps 1 */
+    int i_in_db;                     /* test: 1 keeps the integral live inside the deadband */
     int calibrated;
     int admitted;            /* 0 until the table is accepted; refused stays 0 */
     double sustain_sum;
@@ -1803,6 +1810,8 @@ static void* control_thread(void* arg) {
                 s.slew_sms = h->slew_sms;
                 s.slew_s = h->slew_s;
                 s.slew_credit = h->slew_credit;
+                s.i_unwind = h->i_unwind;
+                s.i_in_db = h->i_in_db;
                 gputronic_law_pi_tick(&s, dt);
                 error = s.error;
                 n_cmd = s.n_cmd;
@@ -2078,6 +2087,13 @@ GPUtronicHandle* gputronic_create(const GPUtronicConfig* cfg_in) {
             h->slew_s = 0.0f;
         }
         if (h->slew_sms > 0) h->slew_credit = (float)h->slew_sms;
+        shape = getenv("GPUTRONIC_I_UNWIND");
+        if (shape && *shape) {
+            float v = (float)atof(shape);
+            if (v > 1.0f && v < 20.0f) h->i_unwind = v;
+        }
+        shape = getenv("GPUTRONIC_I_IN_DB");
+        if (shape && *shape && atoi(shape)) h->i_in_db = 1;
     }
     h->sms_per_u = 1.0f / 0.03f;   /* placeholder until the calibration table [F-09] */
     gold_set_iclamp(h);
@@ -2099,6 +2115,7 @@ GPUtronicHandle* gputronic_create(const GPUtronicConfig* cfg_in) {
            h->cfg.target_z, h->cfg.kp, h->cfg.ki, h->cfg.kd, h->cfg.deadband);
     printf("[SHAPE] smooth_db=%d slew_sms=%d slew_ms=%.3f integral=raw-e\n",
            h->smooth_db, h->slew_sms, h->slew_s * 1000.0f);
+    printf("[I] i_unwind=%.4f i_in_db=%d\n", h->i_unwind, h->i_in_db);
     printf("[LOOP] dt=%d us (%.0f kHz) active_sms=%d floor=%d\n\n",
            h->cfg.control_dt_us, 1000.0 / h->cfg.control_dt_us, h->cfg.num_sm,
            GPUTRONIC_SM_FLOOR);
@@ -3716,6 +3733,8 @@ static void usage(const char* argv0) {
     printf("    GPUTRONIC_RATE_WIN_US=8000     # rate window, us; unset keeps 8 ms\n");
     printf("    GPUTRONIC_KP / KI / KD         # override; unset keeps compiled 1.0 / 1.5 / 0\n");
     printf("    GPUTRONIC_SMOOTH_DB=1          # test only; unset keeps the hard deadband\n");
+    printf("    GPUTRONIC_I_UNWIND=<k>         # test only; unset keeps 1; scales I when error and I oppose\n");
+    printf("    GPUTRONIC_I_IN_DB=1            # test only; unset freezes I inside the deadband\n");
     printf("    GPUTRONIC_SLEW_SMS / SLEW_MS   # override; unset keeps 1 SM / 4 ms; 0 turns slew off\n");
     printf("    GPUTRONIC_ICLAMP_SMS=6         # clamp in SMs; unset keeps the scaled law\n");
     printf("    GPUTRONIC_IDLE_WORK=1          # idle blocks do the work and add to the one total\n");

@@ -181,6 +181,58 @@ static void test_integral_clamps(void) {
     expect_int("clamp iupd", (int)s.st_int_upd, 1);
 }
 
+static void test_i_unwind_only_when_signs_oppose(void) {
+    /* Leftover negative integral and a positive error: unwind 3 triples
+     * the increment. The same switch leaves a same-sign step alone.
+     * Unset keeps the compiled increment. */
+    GPUtronicLawPi s = base_pi();
+    s.z = 1.30f;
+    s.integral = -0.12f;
+    s.i_unwind = 3.0f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("unwind opp i", s.integral, bits(-0.12f + 3.0f * (1.5f - 1.30f) * 1e-5f));
+
+    s = base_pi();
+    s.z = 1.30f;
+    s.integral = 0.12f;
+    s.i_unwind = 3.0f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("unwind same i", s.integral, bits(0.12f + (1.5f - 1.30f) * 1e-5f));
+
+    s = base_pi();
+    s.z = 1.30f;
+    s.integral = -0.12f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("unwind unset i", s.integral, bits(-0.12f + (1.5f - 1.30f) * 1e-5f));
+}
+
+static void test_i_in_db_centers_inside_band(void) {
+    /* Inside the 0.08 band, P stays 0 and the integral still takes the
+     * raw error. The count follows n_ff - Ki*I*sms_per_u. Unset still
+     * holds the count and freezes the integral. */
+    GPUtronicLawPi s = base_pi();
+    s.z = 1.45f;
+    s.integral = 0.4f;
+    s.held_sms = 54;
+    s.i_in_db = 1;
+    /* 1 ms so the integral step clears the 1e-6 update count. */
+    gputronic_law_pi_tick(&s, 1e-3f);
+    expect_bits("indb p", s.last_p_term, 0x00000000u);
+    expect_bits("indb i", s.integral, bits(0.4f + (1.5f - 1.45f) * 1e-3f));
+    expect_int("indb skip", (int)s.st_db_skip, 1);
+    expect_int("indb iupd", (int)s.st_int_upd, 1);
+    expect_int("indb n", s.n_cmd, 55);
+
+    s = base_pi();
+    s.z = 1.45f;
+    s.integral = 0.4f;
+    s.held_sms = 54;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_int("indb unset n", s.n_cmd, 54);
+    expect_bits("indb unset i", s.integral, bits(0.4f));
+    expect_int("indb unset iupd", (int)s.st_int_upd, 0);
+}
+
 static void test_anti_windup_holds_integral(void) {
     /* Trial count below the floor while error is positive: integral stays. */
     GPUtronicLawPi s = base_pi();
@@ -466,6 +518,8 @@ int main(void) {
     test_positive_error_drops();
     test_negative_error_raises();
     test_integral_clamps();
+    test_i_unwind_only_when_signs_oppose();
+    test_i_in_db_centers_inside_band();
     test_anti_windup_holds_integral();
     test_iclamp_scaled();
     test_kalman_moves_toward_measurement();

@@ -53,6 +53,24 @@ float gputronic_law_iclamp(float ki, float sms_per_u, int num_sm,
                : 1.0f;
 }
 
+/* Integral step. Unset i_unwind keeps error * dt. A value above 1 scales
+ * that step only while error and integral have opposite signs, so leftover
+ * integral that fights the current error unwinds faster. The scaled step
+ * is not allowed to cross zero if the unscaled step would have stayed on
+ * the same side. */
+static float law_integral_next(const GPUtronicLawPi* s, float error, float dt) {
+    float inc = error * dt;
+    if (s->i_unwind > 1.0f && error * s->integral < 0.0f) {
+        float plain = s->integral + inc;
+        float scaled = s->integral + inc * s->i_unwind;
+        if ((s->integral > 0.0f && plain > 0.0f && scaled < 0.0f) ||
+            (s->integral < 0.0f && plain < 0.0f && scaled > 0.0f))
+            return 0.0f;
+        return scaled;
+    }
+    return s->integral + inc;
+}
+
 void gputronic_law_pi_tick(GPUtronicLawPi* s, float dt) {
     float error = s->target_z - s->z;
     int N = s->num_sm;
@@ -61,6 +79,7 @@ void gputronic_law_pi_tick(GPUtronicLawPi* s, float dt) {
     if (n_cmd < floor_n || n_cmd > N) n_cmd = N;
     float i_before = s->integral;
     int slew_on = s->slew_sms > 0 && s->slew_s > 0.0f;
+    int in_db = fabsf(error) < s->deadband;
     s->st_ticks++;
     /* Credit refills on every PI tick, including a deadband hold, and is
      * capped at one step so idle time cannot bank a multi-SM jump. */
@@ -71,17 +90,25 @@ void gputronic_law_pi_tick(GPUtronicLawPi* s, float dt) {
             s->slew_credit = (float)s->slew_sms;
         if (s->slew_credit < 0.0f) s->slew_credit = 0.0f;
     }
-    if (fabsf(error) < s->deadband) s->st_db_skip++;
-    if (fabsf(error) >= s->deadband) {
+    if (in_db) s->st_db_skip++;
+    if (!in_db || s->i_in_db) {
         /* Smooth deadband: P is 0 at the edge and ramps outside it.
          * The integral still uses the raw error. A 10 us tick cannot
-         * turn that integral step into a multi-SM jump. */
+         * turn that integral step into a multi-SM jump.
+         * i_in_db keeps P at 0 inside the deadband and still updates
+         * the integral, so a leftover bias can walk the count back. */
         float err_p = error;
-        if (s->smooth_db)
+        float u_p;
+        if (in_db) {
+            u_p = 0.0f;
+        } else if (s->smooth_db) {
             err_p = (error > 0.0f) ? (error - s->deadband) : (error + s->deadband);
-        float u_p = s->kp * err_p - s->kd * s->dzdt_hat;
+            u_p = s->kp * err_p - s->kd * s->dzdt_hat;
+        } else {
+            u_p = s->kp * err_p - s->kd * s->dzdt_hat;
+        }
         s->last_p_term = u_p;
-        float i_new = s->integral + error * dt;
+        float i_new = law_integral_next(s, error, dt);
         if (i_new > s->iclamp) i_new = s->iclamp;
         if (i_new < -s->iclamp) i_new = -s->iclamp;
         float n_try = s->n_ff - (u_p + s->ki * i_new) * s->sms_per_u;
