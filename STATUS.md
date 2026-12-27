@@ -18,8 +18,8 @@
 | Control period | 10 µs path; rate formed over about 1–8 ms (8 ms is the steady end) |
 | Z model | Sustained-window `Z = rate_ref / rate` (free-run ≈ 1.0) |
 | Target Z | 1.5 |
-| Gains | Kp=0.55, Ki=0.35, Kd=0. The four-point table sets `n_ff` and `sms_per_u`. |
-| Policy | Two-sided PI around `n_ff` + 2-state Kalman. Deadband 0.08 holds the count and freezes the integral. Clamp is 20% of the launch, 16.40 SMs of 82 on this card. Smooth deadband and SM slew stay off unless a run sets them. |
+| Gains | Kp=1.0, Ki=1.5, Kd=0. The four-point table sets `n_ff` and `sms_per_u`. |
+| Policy | Two-sided PI around `n_ff` + 2-state Kalman. Deadband 0.08 holds the count and freezes the integral. Clamp is 20% of the launch, 16.40 SMs of 82 on this card. The SM command moves at most 1 SM per 4 ms. Smooth deadband stays off unless a run sets it. `GPUTRONIC_SLEW_SMS=0` or `GPUTRONIC_SLEW_MS=0` turns the slew limiter off. |
 | Actuator | `active_sms`. Idle SMs skip the work and do not pulse. Floor 2. Launch leaves 2 SMs with no block. |
 | Tachometer | `atomicAdd` on aggregate `total_work_pulses`. Optional per-SM tally, off unless `GPUTRONIC_SM_ACCUM` is set. |
 | Tensor sensor | Off unless `GPUTRONIC_TENSOR_SENSOR=1`. On this 5080 it cut the CUDA rate about 39% and its Z matched the CUDA Z. |
@@ -41,6 +41,7 @@ make episode && ./build/gputronic_episode check
 - Free-run Z ≈ 1.0 after the sustained calibration
 - 2026-10-12, this law, tensor sensor off, deadband 0.08, same 5080: Gold free-run 541k pulses/s, closed 363k, gate mean Z 1.463. Transfer 8.48 to 6.03 GFLOP/s, mean Z 1.450. Episode 22.38 to 14.94 GFLOP/s, mean Z 1.468. All three gates passed. Those October checks used Kp 0.55 and Ki 0.08.
 - 2026-12-26, landed binary, test switches off, same 5080, hardware: Gold CHECK 1.482, `z_cont` 1.473. Transfer CHECK 1.480, `z_cont` 1.474. Episode CHECK 1.462, `z_cont` 1.495. All three gates passed. The run printed Ki 0.3500 and a maximum integral correction of 16.40 SMs of 82.
+- 2026-12-26, this results branch, gain and slew env vars unset, same 5080: startup printed Kp 1.000, Ki 1.5000, Kd 0.0000, slew 1 SM / 4 ms, and the 8 ms window. Gold CHECK 1.519, `z_cont` 1.473, 71.4% of continuous ticks in the 0.08 band. Transfer CHECK 1.438, `z_cont` 1.474, 70.9% in band. Episode CHECK 1.438, `z_cont` 1.478, 69.2% in band. All three gates passed. Two full-pipe load steps kept every scored plateau step at ±1 SM. Trailing 1 s stay was 1.000–2.805 s up and 2.391–2.644 s down. The 90 s hold sat at continuous Z 1.478, 67.4% in band. `main` stays at `4fe0421`. Detail is `docs/analysis/promote-slew-defaults-2026-12-26.md`.
 - Open loop at 46 SMs: Z standard deviation 0.051, every bin at 46. The per-SM tally summed to the pulse counter (100 ms ratio 1.000, correlation 0.995). Working SMs varied (29% coefficient of variation).
 - The 2026-09-23 one-sided law, for comparison, held mean Z about 1.36–1.38. Calibration is about 3 s: 1.8 s reference plus four 300 ms table steps.
 - The count that holds 1.5 is not one number. It comes from the table on the kernel that is running.
@@ -82,4 +83,4 @@ make demo
 Pre-Gold Cyberpunk v1.13 equilibrium remains historical high-water for *game* coupling. Pre-Gold tree: `archive/pre-gold-2026-05/`.
 
 ---
-*Last updated: 2026-12-26 — compiled Ki 0.35, integral clamp 20% of the launch, three gates pass on the landed binary*
+*Last updated: 2026-12-26 — results branch compiled defaults Kp 1.0, Ki 1.5, slew 1 SM / 4 ms; three gates pass with gain and slew env vars unset; main stays at 4fe0421*

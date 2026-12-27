@@ -27,7 +27,7 @@ Where the work is tracked: [`ROADMAP.md`](ROADMAP.md), standing instructions in 
 | **Sensing contract** | Each workload names its own unit of progress and adds finished units to `total_work_pulses` with `atomicAdd`, never a plain store. A kernel that follows the contract publishes in batches about once per 1 ms from a register or shared memory, one mapped add per block per interval, so the inner pass stays off the mapped word. |
 | **Side count** | One word per launched block, written only by that block's thread 0, with the units that block finished. The host sums it and compares it with the mapped pulses. The comparison is the absolute gap. |
 | **Admission** | After calibration, the loop is admitted only when at least two counts were measured, the lower count's rate is positive, and the drop from the full-launch rate to the lower rate is larger than the measured scatter. Otherwise the controller stays at the launch count with the integral at zero. |
-| **Control law** | Plain C in `include/gputronic_law.h` and `src/gputronic_law.c`, called by the Gold control thread and testable on the CPU with `make host-check`. A PI loop on Z, where Z is the reference rate divided by the current rate. Defaults: Kp 0.55, Ki 0.35, Kd 0, deadband 0.08, launch 82, floor 2. |
+| **Control law** | Plain C in `include/gputronic_law.h` and `src/gputronic_law.c`, called by the Gold control thread and testable on the CPU with `make host-check`. A PI loop on Z, where Z is the reference rate divided by the current rate. Defaults: Kp 1.0, Ki 1.5, Kd 0, deadband 0.08, slew 1 SM / 4 ms, launch 82, floor 2. |
 | **Silence hold** | Silence follows the time since the last pulse increase. A control tick that saw no new pulses does not run the PI. After 2 ms of that gap the count and the integral stay held. The count returns to the launch, and the integral to 0, only after the gap is longer than 40 ms and longer than the longest completed pulse gap seen since admission. The hold does not wait for an 8 ms window, so a late control tick cannot move the count before the gap is seen. |
 | **Plant change** | After admission, if pulses are still arriving, the command is already the launch, and `rate_ema` stays below one quarter of `rate_ref` for 0.25 s, the controller prints `[PLANT]`, measures `rate_ref` and the table again, and runs the same admission rule. Silence does not start this remeasurement. |
 
@@ -144,11 +144,11 @@ Three mistakes that look like a working controller until you measure the work:
 
 The controller works in both directions around a starting SM count measured at calibration: below target it turns SMs off, above target it turns them back on. If Z is within 0.08 of the target, the SM count stays put and the integral does not move. Temperature stays with the driver. The 8 µs scale in the list above is a reason the sleep-duration control was dropped. Adjusting Kp does not fix a control that cannot move the speed smoothly.
 
-On this 5080, 2026-10-12, with the tensor sensor off and that 0.08 band, Gold, transfer, and episode `check` all passed. One 30 s closed-loop run held mean Z at 1.47, and about 85% of the last 20 s was 47 or 48 SMs. That run was on the build before the launch reserved two SMs. A later October build, still at Kp 0.55 and Ki 0.08, passed the three checks again with the test switches off: mean Z 1.484 on Gold, 1.448 on transfer, and 1.484 on episode. On the landed binary, 2026-12-26, with the test switches off, the three checks passed on this 5080: CHECK mean Z 1.482 on Gold, 1.480 on transfer, and 1.462 on episode. Those landing checks are hardware runs. The sleep tables in the next section are the old actuator. They are not this controller.
+On this 5080, 2026-10-12, with the tensor sensor off and that 0.08 band, Gold, transfer, and episode `check` all passed. One 30 s closed-loop run held mean Z at 1.47, and about 85% of the last 20 s was 47 or 48 SMs. That run was on the build before the launch reserved two SMs. A later October build, still at Kp 0.55 and Ki 0.08, passed the three checks again with the test switches off: mean Z 1.484 on Gold, 1.448 on transfer, and 1.484 on episode. On the landed binary, 2026-12-26, with the test switches off, the three checks passed on this 5080: CHECK mean Z 1.482 on Gold, 1.480 on transfer, and 1.462 on episode. Those landing checks are hardware runs. On this results branch the same evening, with gain and slew env vars unset, the three checks passed again on the compiled defaults Kp 1.0, Ki 1.5, and slew 1 SM / 4 ms: CHECK mean Z 1.519 on Gold, 1.438 on transfer, and 1.438 on episode. `main` stays at the landed binary until a landing is asked for. The sleep tables in the next section are the old actuator. They are not this controller.
 
 ## What it does on this machine
 
-Hardware of record: RTX 5080 (GB203, 84 SMs), CUDA 12.8. A passing check means the counter works and the rate moves the right way when the SM count changes. Mean Z a bit under 1.5 means the loop settled near the request. The gains are Kp 0.55, Ki 0.35, and Kd 0. More of the day's numbers are in `STATUS.md`.
+Hardware of record: RTX 5080 (GB203, 84 SMs), CUDA 12.8. A passing check means the counter works and the rate moves the right way when the SM count changes. Mean Z a bit under 1.5 means the loop settled near the request. The gains are Kp 1.0, Ki 1.5, and Kd 0. The SM command moves at most 1 SM per 4 ms. More of the day's numbers are in `STATUS.md`.
 
 On 2026-09-23 the three checks passed on the SM-count control. Closed-loop average Z was about 1.36–1.38. Turning the request back to full speed returned the rate to the unthrottled run.
 
@@ -617,15 +617,15 @@ gputronic_destroy
 
 ## 4. Parameters
 
-Values in force when a run sets nothing. A test switch left unset is off, and the plant is the F-02 kernel above.
+Values in force when a run sets nothing. A test switch left unset keeps the compiled default, and the plant is the F-02 kernel above.
 
 | Name | Value | Where |
 |---|---|---|
 | Target Z | 1.0 | `GPUTRONIC_GOLD_TARGET_Z`. Gold, transfer, and episode `check` command 1.5 |
-| Kp, Ki, Kd | 0.55, 0.35, 0 | `GPUTRONIC_GOLD_KP/KI/KD`. Setters `gputronic_set_gains`, `gputronic_set_kd`. Test only: `GPUTRONIC_KP`, `GPUTRONIC_KI`, `GPUTRONIC_KD` override one run. Unset keeps the compiled gains. A `run` CLI Kp or Ki still wins |
+| Kp, Ki, Kd | 1.0, 1.5, 0 | `GPUTRONIC_GOLD_KP/KI/KD`. Setters `gputronic_set_gains`, `gputronic_set_kd`. `GPUTRONIC_KP`, `GPUTRONIC_KI`, `GPUTRONIC_KD` override one run. Unset keeps the compiled gains. A `run` CLI Kp or Ki still wins |
 | Deadband | 0.08 | `GPUTRONIC_GOLD_DEADBAND`, `gputronic_set_deadband`, env `GPUTRONIC_DEADBAND` |
 | Smooth deadband | off | Test only: `GPUTRONIC_SMOOTH_DB=1` shifts the proportional error by the deadband. The integral still uses the raw error. Unset keeps the hard deadband |
-| SM slew limit | off | Test only: `GPUTRONIC_SLEW_SMS` and `GPUTRONIC_SLEW_MS` cap how fast `active_sms` can change. Unset leaves the command unlimited. While the count is slewing, the integral still updates unless the floor or the launch is saturated in the error's direction |
+| SM slew limit | 1 SM / 4 ms | `GPUTRONIC_GOLD_SLEW_SMS` and `GPUTRONIC_GOLD_SLEW_MS`. `GPUTRONIC_SLEW_SMS` and `GPUTRONIC_SLEW_MS` override one run. Unset keeps 1 SM per 4 ms. `GPUTRONIC_SLEW_SMS=0` or `GPUTRONIC_SLEW_MS=0` turns the limiter off and leaves the command unlimited. While the count is slewing, the integral still updates unless the floor or the launch is saturated in the error's direction |
 | Integral clamp | scaled: `Ki * clamp * sms_per_u = 0.20 * num_sm` | `integral_clamp` (> 0 = fixed override), `GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC`. Test only: `GPUTRONIC_ICLAMP_SMS` sets the budget in SMs for one run |
 | Z limits | 0.3 – 10 | `GPUTRONIC_GOLD_Z_FLOOR/CEILING` |
 | Calibration | warm-up 0.7 s, reference 0.7–1.8 s, then 4 × 300 ms | `control_thread`, `GPUTRONIC_GOLD_PROBE_MS` |
