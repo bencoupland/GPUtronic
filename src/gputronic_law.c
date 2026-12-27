@@ -54,7 +54,16 @@ float gputronic_law_iclamp(float ki, float sms_per_u, int num_sm,
 }
 
 void gputronic_law_pi_tick(GPUtronicLawPi* s, float dt) {
-    float error = s->target_z - s->z;
+    /* Log-Z keeps the same slope as z - target at the request, so the
+     * compiled Kp, Ki, and deadband stay on the same scale. A 1.2x rise
+     * and a 1.2x fall then make equal-magnitude errors. */
+    float z_use = s->z;
+    if (s->log_z_err && s->z > 1e-6f && s->target_z > 1e-6f)
+        z_use = s->target_z * (1.0f + logf(s->z / s->target_z));
+    float error = s->target_z - z_use;
+    int downward = s->z < s->target_z;
+    float kp = (downward && s->kp_down > 0.0f) ? s->kp_down : s->kp;
+    float ki = (downward && s->ki_down > 0.0f) ? s->ki_down : s->ki;
     int N = s->num_sm;
     int floor_n = s->sm_floor;
     int n_cmd = s->held_sms;
@@ -79,16 +88,18 @@ void gputronic_law_pi_tick(GPUtronicLawPi* s, float dt) {
         float err_p = error;
         if (s->smooth_db)
             err_p = (error > 0.0f) ? (error - s->deadband) : (error + s->deadband);
-        float u_p = s->kp * err_p - s->kd * s->dzdt_hat;
+        float u_p = kp * err_p - s->kd * s->dzdt_hat;
         s->last_p_term = u_p;
-        float i_new = s->integral + error * dt;
+        float i_step = error * dt;
+        if (downward && s->i_down > 0.0f) i_step *= s->i_down;
+        float i_new = s->integral + i_step;
         if (i_new > s->iclamp) i_new = s->iclamp;
         if (i_new < -s->iclamp) i_new = -s->iclamp;
-        float n_try = s->n_ff - (u_p + s->ki * i_new) * s->sms_per_u;
+        float n_try = s->n_ff - (u_p + ki * i_new) * s->sms_per_u;
         int saturated = (n_try < (float)floor_n && error > 0.0f) ||
                         (n_try > (float)N && error < 0.0f);
         if (!saturated) s->integral = i_new;
-        float u = u_p + s->ki * s->integral;
+        float u = u_p + ki * s->integral;
         float nf = s->n_ff - u * s->sms_per_u;
         n_cmd = (int)floorf(nf + 0.5f);
         if (slew_on) {

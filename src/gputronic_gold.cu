@@ -190,6 +190,11 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
  * for one run. Unset keeps 1.0, 1.5, and 0. A `run` CLI Kp or Ki wins.
  * GPUTRONIC_SMOOTH_DB=1 shifts the proportional error by the deadband.
  * Unset keeps the hard deadband. The integral still uses the raw error.
+ * GPUTRONIC_KP_DOWN and GPUTRONIC_KI_DOWN replace Kp and Ki when Z is
+ * below the request. Unset keeps the upward gains. GPUTRONIC_I_DOWN
+ * scales the integral increment when Z is below the request. Unset
+ * keeps 1. GPUTRONIC_LOG_Z_ERR=1 forms the control error from
+ * target_z * log(z / target_z).
  * The compiled SM slew is 1 SM per 4 ms. GPUTRONIC_SLEW_SMS and
  * GPUTRONIC_SLEW_MS override that cap for one run. Setting either one to 0
  * turns the limiter off and leaves the command unlimited. While the count
@@ -796,6 +801,10 @@ struct GPUtronicHandle {
     int slew_sms;                    /* max SMs per slew step; 0 off */
     float slew_s;                    /* seconds per slew step */
     float slew_credit;               /* SMs the limiter may still apply */
+    float kp_down;                   /* test: P gain when Z is below the request; 0 keeps Kp */
+    float ki_down;                   /* test: I gain when Z is below the request; 0 keeps Ki */
+    float i_down;                    /* test: integral-increment scale when Z is below the request; 0 keeps 1 */
+    int log_z_err;                   /* test: 1 uses log-Z error */
     int calibrated;
     int admitted;            /* 0 until the table is accepted; refused stays 0 */
     double sustain_sum;
@@ -1803,6 +1812,10 @@ static void* control_thread(void* arg) {
                 s.slew_sms = h->slew_sms;
                 s.slew_s = h->slew_s;
                 s.slew_credit = h->slew_credit;
+                s.kp_down = h->kp_down;
+                s.ki_down = h->ki_down;
+                s.i_down = h->i_down;
+                s.log_z_err = h->log_z_err;
                 gputronic_law_pi_tick(&s, dt);
                 error = s.error;
                 n_cmd = s.n_cmd;
@@ -2078,6 +2091,23 @@ GPUtronicHandle* gputronic_create(const GPUtronicConfig* cfg_in) {
             h->slew_s = 0.0f;
         }
         if (h->slew_sms > 0) h->slew_credit = (float)h->slew_sms;
+        shape = getenv("GPUTRONIC_KP_DOWN");
+        if (shape && *shape) {
+            float v = (float)atof(shape);
+            if (v > 0.0f && v < 20.0f) h->kp_down = v;
+        }
+        shape = getenv("GPUTRONIC_KI_DOWN");
+        if (shape && *shape) {
+            float v = (float)atof(shape);
+            if (v > 0.0f && v < 20.0f) h->ki_down = v;
+        }
+        shape = getenv("GPUTRONIC_I_DOWN");
+        if (shape && *shape) {
+            float v = (float)atof(shape);
+            if (v > 0.0f && v < 20.0f) h->i_down = v;
+        }
+        shape = getenv("GPUTRONIC_LOG_Z_ERR");
+        if (shape && *shape && atoi(shape)) h->log_z_err = 1;
     }
     h->sms_per_u = 1.0f / 0.03f;   /* placeholder until the calibration table [F-09] */
     gold_set_iclamp(h);
@@ -2099,6 +2129,8 @@ GPUtronicHandle* gputronic_create(const GPUtronicConfig* cfg_in) {
            h->cfg.target_z, h->cfg.kp, h->cfg.ki, h->cfg.kd, h->cfg.deadband);
     printf("[SHAPE] smooth_db=%d slew_sms=%d slew_ms=%.3f integral=raw-e\n",
            h->smooth_db, h->slew_sms, h->slew_s * 1000.0f);
+    printf("[DOWN] kp_down=%.4f ki_down=%.4f i_down=%.4f log_z_err=%d\n",
+           h->kp_down, h->ki_down, h->i_down, h->log_z_err);
     printf("[LOOP] dt=%d us (%.0f kHz) active_sms=%d floor=%d\n\n",
            h->cfg.control_dt_us, 1000.0 / h->cfg.control_dt_us, h->cfg.num_sm,
            GPUTRONIC_SM_FLOOR);
@@ -3717,6 +3749,9 @@ static void usage(const char* argv0) {
     printf("    GPUTRONIC_KP / KI / KD         # override; unset keeps compiled 1.0 / 1.5 / 0\n");
     printf("    GPUTRONIC_SMOOTH_DB=1          # test only; unset keeps the hard deadband\n");
     printf("    GPUTRONIC_SLEW_SMS / SLEW_MS   # override; unset keeps 1 SM / 4 ms; 0 turns slew off\n");
+    printf("    GPUTRONIC_KP_DOWN / KI_DOWN    # test only; unset keeps Kp / Ki when Z is below the request\n");
+    printf("    GPUTRONIC_I_DOWN               # test only; unset keeps the integral increment when Z is below the request\n");
+    printf("    GPUTRONIC_LOG_Z_ERR=1          # test only; unset keeps error = target_z - z\n");
     printf("    GPUTRONIC_ICLAMP_SMS=6         # clamp in SMs; unset keeps the scaled law\n");
     printf("    GPUTRONIC_IDLE_WORK=1          # idle blocks do the work and add to the one total\n");
     printf("    GPUTRONIC_TARGET_Z=<z>         # loadfile/loadstep only; unset keeps 1.0\n");

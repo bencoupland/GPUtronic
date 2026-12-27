@@ -145,6 +145,85 @@ static void test_slew_limits_and_winds_integral(void) {
     expect_int("slew floor iupd", (int)s.st_int_upd, 0);
 }
 
+static void test_down_gains_only_below_target(void) {
+    /* z 1.30 is below 1.5, so Kp_down 1.10 and Ki_down 0.16 apply.
+     * The same gains must not change a raise at z 1.70. Unset keeps
+     * the compiled-path bits from test_positive_error_drops. */
+    GPUtronicLawPi s = base_pi();
+    s.kp_down = 1.10f;
+    s.ki_down = 0.16f;
+    s.z = 1.30f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_int("down n", s.n_cmd, 49);
+    expect_bits("down i", s.integral, 0x360637bfu);
+    expect_int("down err sign", s.error > 0.0f, 1);
+
+    s = base_pi();
+    s.kp_down = 1.10f;
+    s.ki_down = 0.16f;
+    s.z = 1.70f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_int("up n", s.n_cmd, 59);
+    expect_bits("up i", s.integral, 0xb60637bfu);
+}
+
+static void test_i_down_unwinds_faster(void) {
+    /* I_down 2 doubles the integral increment when z is below target.
+     * The same switch must not change a raise. */
+    GPUtronicLawPi s = base_pi();
+    s.i_down = 2.0f;
+    s.z = 1.30f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_int("idown n", s.n_cmd, 53);
+    expect_bits("idown i", s.integral, 0x368637bfu);
+
+    s = base_pi();
+    s.i_down = 2.0f;
+    s.z = 1.70f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_int("idown up n", s.n_cmd, 59);
+    expect_bits("idown up i", s.integral, 0xb60637bfu);
+}
+
+static void test_log_z_equal_ratio(void) {
+    /* 1.2x up and 1.2x down make equal-magnitude log-Z errors.
+     * At the request the error is 0 and the deadband still holds. */
+    GPUtronicLawPi s = base_pi();
+    s.log_z_err = 1;
+    s.z = 1.8f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    float e_up = s.error;
+    int n_up = s.n_cmd;
+
+    s = base_pi();
+    s.log_z_err = 1;
+    s.z = 1.25f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    float e_down = s.error;
+    if (!(e_up < 0.0f && e_down > 0.0f)) {
+        fprintf(stderr, "FAIL logz signs up=%g down=%g\n", (double)e_up, (double)e_down);
+        g_fail++;
+    }
+    if (fabsf(e_up + e_down) > 1e-5f) {
+        fprintf(stderr, "FAIL logz magnitude up=%g down=%g\n", (double)e_up, (double)e_down);
+        g_fail++;
+    }
+    if (!(n_up > 56 && s.n_cmd < 56)) {
+        fprintf(stderr, "FAIL logz counts up=%d down=%d\n", n_up, s.n_cmd);
+        g_fail++;
+    }
+
+    s = base_pi();
+    s.log_z_err = 1;
+    s.z = 1.5f;
+    s.integral = 0.4f;
+    s.held_sms = 54;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_int("logz hold n", s.n_cmd, 54);
+    expect_bits("logz hold i", s.integral, bits(0.4f));
+    expect_int("logz hold skip", (int)s.st_db_skip, 1);
+}
+
 static void test_positive_error_drops(void) {
     /* target 1.5, z 1.30, dt 1e-5, integral 0 -> n_cmd 53, integral 0x360637bf */
     GPUtronicLawPi s = base_pi();
@@ -463,6 +542,9 @@ int main(void) {
     test_deadband_holds();
     test_smooth_deadband_p();
     test_slew_limits_and_winds_integral();
+    test_down_gains_only_below_target();
+    test_i_down_unwinds_faster();
+    test_log_z_equal_ratio();
     test_positive_error_drops();
     test_negative_error_raises();
     test_integral_clamps();
