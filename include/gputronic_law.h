@@ -56,6 +56,8 @@ typedef struct {
     int slew_sms;      /* max SMs per slew step; 0 leaves the command unlimited */
     float slew_s;      /* seconds allowed for one slew step; 0 disables the limiter */
     float slew_credit; /* SMs the limiter may still apply; persisted across ticks */
+    float i_unwind;    /* >1 scales the integral step when error and integral oppose; 0 keeps 1 */
+    float i_unwind_err; /* >0 applies i_unwind only while |error| is at least this; 0 ungated */
 } GPUtronicLawPi;
 
 /* One closed-loop tick. Does not apply the caller's final floor clamp.

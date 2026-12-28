@@ -181,6 +181,77 @@ static void test_integral_clamps(void) {
     expect_int("clamp iupd", (int)s.st_int_upd, 1);
 }
 
+static void test_i_unwind_only_when_signs_oppose(void) {
+    /* Leftover negative integral and a positive error: unwind 3 triples
+     * the increment. The same switch leaves a same-sign step alone.
+     * Unset keeps the compiled increment. A scaled step that would cross
+     * zero is clamped to zero when the unscaled step would have stayed
+     * on the same side. */
+    GPUtronicLawPi s = base_pi();
+    s.z = 1.30f;
+    s.integral = -0.12f;
+    s.i_unwind = 3.0f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("unwind opp i", s.integral, bits(-0.12f + 3.0f * (1.5f - 1.30f) * 1e-5f));
+
+    s = base_pi();
+    s.z = 1.30f;
+    s.integral = 0.12f;
+    s.i_unwind = 3.0f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("unwind same i", s.integral, bits(0.12f + (1.5f - 1.30f) * 1e-5f));
+
+    s = base_pi();
+    s.z = 1.30f;
+    s.integral = -0.12f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("unwind unset i", s.integral, bits(-0.12f + (1.5f - 1.30f) * 1e-5f));
+
+    s = base_pi();
+    s.z = 1.30f;
+    s.integral = -0.005f;
+    s.i_unwind = 3.0f;
+    gputronic_law_pi_tick(&s, 0.01f);
+    expect_bits("unwind zero i", s.integral, bits(0.0f));
+}
+
+static void test_i_unwind_err_gates_on_error(void) {
+    /* Gate 0.16 leaves ordinary hunting at |error| 0.10 on the compiled
+     * increment, and still triples a load-step error of 0.20. A same-sign
+     * step above the gate stays unscaled. Unset gate keeps the ungated
+     * opposing-sign scale. */
+    GPUtronicLawPi s = base_pi();
+    s.z = 1.40f; /* error 0.10, below 0.16 */
+    s.integral = -0.12f;
+    s.i_unwind = 3.0f;
+    s.i_unwind_err = 0.16f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("gate hunt i", s.integral, bits(-0.12f + (1.5f - 1.40f) * 1e-5f));
+
+    s = base_pi();
+    s.z = 1.30f; /* error 0.20, at or above 0.16 */
+    s.integral = -0.12f;
+    s.i_unwind = 3.0f;
+    s.i_unwind_err = 0.16f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("gate step i", s.integral, bits(-0.12f + 3.0f * (1.5f - 1.30f) * 1e-5f));
+
+    s = base_pi();
+    s.z = 1.30f;
+    s.integral = 0.12f;
+    s.i_unwind = 3.0f;
+    s.i_unwind_err = 0.16f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("gate same i", s.integral, bits(0.12f + (1.5f - 1.30f) * 1e-5f));
+
+    s = base_pi();
+    s.z = 1.40f;
+    s.integral = -0.12f;
+    s.i_unwind = 3.0f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("gate unset i", s.integral, bits(-0.12f + 3.0f * (1.5f - 1.40f) * 1e-5f));
+}
+
 static void test_anti_windup_holds_integral(void) {
     /* Trial count below the floor while error is positive: integral stays. */
     GPUtronicLawPi s = base_pi();
@@ -466,6 +537,8 @@ int main(void) {
     test_positive_error_drops();
     test_negative_error_raises();
     test_integral_clamps();
+    test_i_unwind_only_when_signs_oppose();
+    test_i_unwind_err_gates_on_error();
     test_anti_windup_holds_integral();
     test_iclamp_scaled();
     test_kalman_moves_toward_measurement();
