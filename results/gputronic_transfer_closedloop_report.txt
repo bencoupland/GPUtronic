@@ -1,1 +1,1 @@
-pulses=4685129 z=1.3881 z_mean=1.4911 z_cont=1.4808 n_cont=321368 span_s=19.203 target=1.500 sleep=5 fr_rate=229166.1 fr_gflops=7.509316 cl_rate=154461.8 cl_gflops=5.061405 tach=1 track=1 useful_drop=1 model=1 cal_swallow=0 PASS=1
+pulses=5306732 z=1.4634 z_mean=1.4403 z_cont=1.4652 n_cont=338249 span_s=19.203 target=1.500 sleep=5 fr_rate=255990.0 fr_gflops=8.388281 cl_rate=176765.9 cl_gflops=5.792265 tach=1 track=1 useful_drop=1 model=1 cal_swallow=0 PASS=1

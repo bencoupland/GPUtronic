@@ -194,7 +194,8 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
  * have opposite signs, the integral increment is scaled by 3.
  * GPUTRONIC_I_UNWIND=<k> overrides that scale for one run. Unset keeps 3.
  * GPUTRONIC_I_UNWIND=0 or 1 turns the unwind off and restores the
- * unscaled integral step.
+ * unscaled integral step. Any other set value prints a [WARN] line and
+ * stays on the compiled k = 3.
  * The compiled SM slew is 1 SM per 4 ms. GPUTRONIC_SLEW_SMS and
  * GPUTRONIC_SLEW_MS override that cap for one run. Setting either one to 0
  * turns the limiter off and leaves the command unlimited. While the count
@@ -2090,9 +2091,21 @@ GPUtronicHandle* gputronic_create(const GPUtronicConfig* cfg_in) {
         h->i_unwind = GPUTRONIC_LAW_I_UNWIND;
         shape = getenv("GPUTRONIC_I_UNWIND");
         if (shape && *shape) {
-            float v = (float)atof(shape);
-            if (v == 0.0f || v == 1.0f) h->i_unwind = v;
-            else if (v > 1.0f && v < 20.0f) h->i_unwind = v;
+            char* end = NULL;
+            float v = strtof(shape, &end);
+            int accepted = 0;
+            if (end != shape) {
+                while (*end == ' ' || *end == '\t') end++;
+                if (*end == '\0' &&
+                    (v == 0.0f || v == 1.0f || (v > 1.0f && v < 20.0f))) {
+                    h->i_unwind = v;
+                    accepted = 1;
+                }
+            }
+            if (!accepted) {
+                printf("[WARN] GPUTRONIC_I_UNWIND=%s is not 0, 1, or 1 < k < 20; "
+                       "staying on compiled k = 3\n", shape);
+            }
         }
     }
     h->sms_per_u = 1.0f / 0.03f;   /* placeholder until the calibration table [F-09] */
@@ -3734,6 +3747,7 @@ static void usage(const char* argv0) {
     printf("    GPUTRONIC_KP / KI / KD         # override; unset keeps compiled 1.0 / 1.5 / 0\n");
     printf("    GPUTRONIC_SMOOTH_DB=1          # test only; unset keeps the hard deadband\n");
     printf("    GPUTRONIC_I_UNWIND=<k>         # override; unset keeps 3; 0 or 1 turns unwind off\n");
+    printf("                                   # any other set value warns and stays on 3\n");
     printf("    GPUTRONIC_SLEW_SMS / SLEW_MS   # override; unset keeps 1 SM / 4 ms; 0 turns slew off\n");
     printf("    GPUTRONIC_ICLAMP_SMS=6         # clamp in SMs; unset keeps the scaled law\n");
     printf("    GPUTRONIC_IDLE_WORK=1          # idle blocks do the work and add to the one total\n");
