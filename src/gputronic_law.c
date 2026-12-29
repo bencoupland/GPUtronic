@@ -53,17 +53,14 @@ float gputronic_law_iclamp(float ki, float sms_per_u, int num_sm,
                : 1.0f;
 }
 
-/* Integral step. Unset i_unwind keeps error * dt. A value above 1 scales
+/* Integral step. i_unwind of 0 or 1 keeps error * dt. A value above 1 scales
  * that step only while error and integral have opposite signs, so leftover
  * integral that fights the current error unwinds faster. The scaled step
  * is not allowed to cross zero if the unscaled step would have stayed on
- * the same side. i_unwind_err > 0 applies that scale only while |error|
- * is at least the gate, so ordinary hunting just outside the deadband
- * keeps the compiled increment. */
+ * the same side. */
 static float law_integral_next(const GPUtronicLawPi* s, float error, float dt) {
     float inc = error * dt;
-    int gated = s->i_unwind_err > 0.0f && fabsf(error) < s->i_unwind_err;
-    if (s->i_unwind > 1.0f && error * s->integral < 0.0f && !gated) {
+    if (s->i_unwind > 1.0f && error * s->integral < 0.0f) {
         float plain = s->integral + inc;
         float scaled = s->integral + inc * s->i_unwind;
         if ((s->integral > 0.0f && plain > 0.0f && scaled < 0.0f) ||

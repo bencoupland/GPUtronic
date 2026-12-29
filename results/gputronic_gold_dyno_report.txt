@@ -1,10 +1,10 @@
 GPUtronic Gold Dyno Report
-R2=0.9928 slope=6536.637604 intercept=-11475.3 plant_ok=1 decreasing=1 PASS=1
-active_sms=82 rate=503824.8
-active_sms=61 rate=397915.6
-active_sms=54 rate=369318.8
-active_sms=41 rate=258749.0
-active_sms=27 rate=152232.2
-active_sms=20 rate=108880.5
-active_sms=8 rate=39452.4
-active_sms=4 rate=19205.7
+R2=0.9945 slope=6994.591065 intercept=-6515.6 plant_ok=1 decreasing=1 PASS=1
+active_sms=82 rate=546765.0
+active_sms=61 rate=431474.5
+active_sms=54 rate=394226.4
+active_sms=41 rate=287086.4
+active_sms=27 rate=168924.0
+active_sms=20 rate=123421.4
+active_sms=8 rate=49415.0
+active_sms=4 rate=23956.0
