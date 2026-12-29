@@ -1,6 +1,6 @@
 # Compiled opposing-sign integral unwind k = 3, 2026-12-29
 
-Branch `test-results/2026-12-29_promote-unwind` at `763cb1b`, started from `test-results/2026-12-28_confirm-unwind` at `8e40667`. Worktree `/tmp/gputronic-promote-unwind`. Logs: `/media/dad/1TB HDD/GPUtronic-logs/2026-12-29_promote-unwind/`. The card is an RTX 5080, driver 595.112.07, built with CUDA 12.8, `sm_120`. The card stayed on the riser. Every logger sample stayed on PCIe gen 3 x16. No run was stopped for temperature. The campaign logger ran from 38 °C to 64 °C, with a peak of 217.81 W. No logger sample raised a power or thermal slowdown. The display was On at the start of the campaign. This pass did not blank the display. Xorg and cinnamon were still attached after the campaign. This branch is not merged to `main`.
+Branch `test-results/2026-12-29_promote-unwind` at `763cb1b`, started from `test-results/2026-12-28_confirm-unwind` at `8e40667`. Worktree `/tmp/gputronic-promote-unwind`. Logs: `/media/dad/1TB HDD/GPUtronic-logs/2026-12-29_promote-unwind/`. The card is an RTX 5080, built with CUDA 12.8, `sm_120`. The morning campaign ran on driver 595.112.07. After a reboot, the matched-driver recheck ran on driver 595.112.13. The card stayed on the riser. Every logger sample stayed on PCIe gen 3 x16. No run was stopped for temperature. The morning campaign logger ran from 38 °C to 64 °C, with a peak of 217.81 W. The recheck logger ran from 48 °C to 57 °C, with a peak of 75.23 W. No logger sample raised a power or thermal slowdown. The display was On at the start of the campaign and Enabled at the start of the recheck. This pass did not blank the display. Xorg and cinnamon were still attached after the campaign. This branch is not merged to `main`.
 
 The forty-sixth pass asked to make ungated opposing-sign unwind at `k = 3` the compiled default, keep `GPUTRONIC_I_UNWIND=<k>` as a one-run override, make `0` or `1` turn the unwind off, remove the error gate, keep the Pass 45 GAP line, and confirm the compiled defaults on the RTX 5080. Compiled Kp, Ki, and Kd stayed 1.0, 1.5, and 0. The hard deadband stayed 0.08. The integral fraction stayed 0.20, 16.40 SMs of 82. The rate window stayed 8 ms. The slew stayed ±1 SM / 4 ms. The launch stayed 82 blocks, floor 2.
 
@@ -16,7 +16,7 @@ The GAP line still prints `silence=` as the highest silence state reached in the
 
 Unset printed `[I] i_unwind=3.0000`. `GPUTRONIC_I_UNWIND=0` printed `[I] i_unwind=0.0000`. The host tests cover the compiled k = 3 opposing-sign step, a same-sign unscaled step, explicit 0 and 1 unscaled steps, and the zero-crossing clamp.
 
-The Gold result files in `results/` are the compiled-default Gold check from this campaign. The later `GPUTRONIC_I_UNWIND=0` Gold check had overwritten those files, so the compiled-check report and dyno summary were written back from that campaign log. Transfer and Episode result files are the campaign checks.
+The Gold, Transfer, and Episode result files in `results/` are the matched-driver recheck with the unwind env var unset. The morning campaign checks stay in the tables below and in the campaign logs. The later recheck `GPUTRONIC_I_UNWIND=0` Gold check is in the recheck logs.
 
 ## Compiled defaults with the env vars unset
 
@@ -110,6 +110,36 @@ The continuous window printed as `z_cont` starts at 5.596 s on the compiled chec
 
 This session's light-check in-band shares sat near 66–77%, close to the 2026-12-26 compiled-default campaign and below Pass 45's 97–99%. The compiled Gold check and the unwind-off Gold check matched each other at 76.4% and 75.8%, so that share is a session difference, not an unwind difference.
 
+## Matched-driver recheck
+
+After the reboot, `nvidia-smi` reported driver 595.112.13 for both the loaded module and the userspace library. The same binary was rebuilt in the restored worktree. `make host-check` printed `host-check PASS`. The three checks, plus the back-to-back Gold check with `GPUTRONIC_I_UNWIND=0`, were rerun from 15:16:25 to 15:19:48 local time. Gain, slew, and unwind env vars were unset, except that unwind-off Gold check. The 83 °C stop could read the temperature on every run. The load steps and the 90 s hold were not rerun. Those full-pipe numbers stay the morning campaign on driver 595.112.07.
+
+Every recheck run printed the same compiled banner as the morning campaign. Unset printed `[I] i_unwind=3.0000`. The unwind-off Gold check printed `[I] i_unwind=0.0000`. No recheck run printed a `[GAIN]` line. The integral clamp printed 16.40 SMs of 82.
+
+| Check | Result | CHECK mean | Continuous mean | In 0.08 band | Closed rate |
+|---|---|---|---|---|---|
+| Gold, compiled k = 3 | PASS | 1.476 | 1.481 | 80.8% | 328,339.9 pulses/s |
+| Gold, `I_UNWIND=0` | PASS | 1.490 | 1.496 | 79.1% | 362,125.1 pulses/s |
+| Transfer, compiled k = 3 | PASS | 1.491 | 1.481 | 78.4% | 154,461.8 pulses/s, 5.0614 GFLOP/s |
+| Episode, compiled k = 3 | PASS | 1.448 | 1.485 | 69.7% | 404,332.0 pulses/s, 13.2492 GFLOP/s |
+
+Compiled Gold free-run was 482,277.0 pulses/s. The unwind-off Gold free-run was 547,543.4 pulses/s. Transfer free-run was 229,166.1 pulses/s, 7.5093 GFLOP/s. Episode free-run was 598,121.9 pulses/s, 19.5993 GFLOP/s. Compiled Gold dyno R² was 0.9947. Unwind-off Gold dyno R² was 0.9950. Transfer R² was 0.9942. Episode R² was 0.8788. All four checks finished with `plant=0`, empty windows 0, and `integral_on_rail=0`. Gold side count matched the mapped pulses, `gap=0`. Longest pulse gap was 6230 µs on compiled Gold, 5945 µs on unwind-off Gold, 6443 µs on Transfer, and 8047 µs on Episode. Every scored check step was ±1 SM. Compiled Gold printed one silence hold-and-resume pair at a 2 ms gap and kept the count at 51. The GAP line finished `silence=1 silence_now=0`. The other three checks printed no silence line.
+
+Against the 1.5 request, the continuous means were Gold 1.481, Transfer 1.481, and Episode 1.485.
+
+The morning free-run rates were higher: compiled Gold 605,618.3 pulses/s, Transfer 271,359.0 pulses/s, and Episode 664,293.1 pulses/s. The closed-loop Z comparison still holds, because Z is formed from each run's own `rate_ref`. The absolute pulse rates are not the same plant as the morning checks.
+
+On this recheck the back-to-back Gold CHECK means were 1.476 compiled and 1.490 with the unwind off. The continuous means were 1.481 and 1.496, with 80.8% and 79.1% in band. The morning 0.063 CHECK gap did not repeat. The compiled samples from t = 5 s through t = 20 s were 1.521, 1.513, 1.508, 1.501, 1.546, 1.497, 1.470, 1.407, 1.453, 1.421, 1.478, 1.462, 1.446, 1.488, 1.473, and 1.445. Over that stretch the continuous 1 s means stayed between 1.4647 and 1.4911. The unwind-off samples were 1.441, 1.478, 1.574, 1.580, 1.546, 1.439, 1.477, 1.536, 1.445, 1.487, 1.521, 1.459, 1.477, 1.463, 1.449, and 1.467. Over that stretch the continuous 1 s means stayed between 1.4869 and 1.5146. The continuous window printed as `z_cont` starts at 5.624 s on the compiled check and 5.526 s on the unwind-off check, and both run through 23.608 s.
+
+| Recheck | Power | Die | SM clock |
+|---|---|---|---|
+| Gold check, compiled | 72.7 W (53.1–73.5) | 48–52 °C | 2,880–2,895 MHz |
+| Gold check, `I_UNWIND=0` | 73.6 W (70.3–74.1) | 51–53 °C | 2,887–2,895 MHz |
+| Transfer check | 74.3 W (69.9–74.7) | 53–56 °C | 2,887 MHz |
+| Episode check | 74.7 W (65.7–75.2) | 55–57 °C | 2,887 MHz |
+
+When the recheck logger stopped, the card was idle at 50 °C. The display stayed Enabled.
+
 ## Power, clocks, silence, and plant change
 
 | Run | Power | Die | SM clock |
@@ -133,10 +163,12 @@ Silence hold-and-resume pairs: load-a 4, load-b 4, load-off 1, hold 3. No scored
 
 The compiled defaults are active with the unwind env var unset. Unset prints `i_unwind=3.0000`. `GPUTRONIC_I_UNWIND=0` restores the unscaled integral step.
 
-On two clean compiled load steps, the 1 s down stay was 1.054 s and 1.000 s. Drop-10 stayed under 0.2 s. The return plateaus sat at 1.4833 and 1.4825. The same-session unwind-off load step put the crawl back: 1 s down stay 2.670 s, drop-10 6.053 s, and 60.5–65.0 s mean Z 1.4253. Every scored step stayed ±1 SM.
+On two clean compiled load steps, the 1 s down stay was 1.054 s and 1.000 s. Drop-10 stayed under 0.2 s. The return plateaus sat at 1.4833 and 1.4825. The same-session unwind-off load step put the crawl back: 1 s down stay 2.670 s, drop-10 6.053 s, and 60.5–65.0 s mean Z 1.4253. Every scored step stayed ±1 SM. Those load steps and the 90 s hold were measured on driver 595.112.07 and were not rerun after the driver update.
 
-The compiled hold sat at mean Z 1.4831, 71.9% in band, ±1 SM. The three compiled checks passed. Continuous means against 1.5 were Gold 1.463, Transfer 1.462, and Episode 1.459.
+The compiled hold sat at mean Z 1.4831, 71.9% in band, ±1 SM. The three compiled checks passed on the morning campaign. Continuous means against 1.5 were Gold 1.463, Transfer 1.462, and Episode 1.459. The morning Transfer and Episode checks, and the morning unwind-off Gold check, ran after `nvidia-smi` had lost the temperature reading. They passed, and the surviving logger recorded 39–46 °C.
 
-The Gold CHECK mean still moved, from 1.518 with the unwind off to 1.455 on the compiled default. The continuous means stayed 1.472 and 1.463, and the 1 Hz samples show why the sparse means split. That CHECK gap is sampling. It is not a reason to keep k = 3 off the compiled law.
+The matched-driver recheck on 595.112.13 passed the same four checks. Continuous means against 1.5 were Gold 1.481, Transfer 1.481, and Episode 1.485. The free-run rates were lower than the morning checks. The gates still passed, and the continuous holds sat closer to 1.5.
+
+On the morning campaign the Gold CHECK mean moved from 1.518 with the unwind off to 1.455 on the compiled default. The continuous means stayed 1.472 and 1.463, and the 1 Hz samples show why the sparse means split. That CHECK gap is sampling. On the recheck the CHECK means were 1.490 and 1.476, and the continuous means were 1.496 and 1.481. The large morning CHECK gap did not repeat. Neither pair is a reason to keep k = 3 off the compiled law.
 
 This branch is ready for review to land on `main`. `main` stays at `cb64501`. This branch is not merged.

@@ -1,12 +1,12 @@
 GPUtronic Episode Dyno Report
 pulses=4 honour=once sleep_shots=1 host_wait=0
-R2=0.8516 slope=6352.734582 intercept=224220.7 window=1 plant=1 gold_act_500us=0 PASS=1
-flops_per_pulse=32768 tiles_per_pulse=32 pulses_per_episode=4 mean_episode_us=215.9 f09_period_ns=122814.3 launches=143590
-active_sms=82 rate=667674.8 gflops=21.878367 z=0.9949
-active_sms=61 rate=625696.7 gflops=20.502830 z=1.0533
-active_sms=41 rate=552683.1 gflops=18.110319 z=1.2072
-active_sms=27 rate=463186.7 gflops=15.177700 z=1.4325
-active_sms=20 rate=410875.5 gflops=13.463568 z=1.6248
-active_sms=16 rate=359540.1 gflops=11.781411 z=1.8584
-active_sms=8 rate=230571.2 gflops=7.555357 z=2.8872
-active_sms=4 rate=128896.0 gflops=4.223664 z=5.1987
+R2=0.8788 slope=5795.859831 intercept=180631.5 window=1 plant=1 gold_act_500us=0 PASS=1
+flops_per_pulse=32768 tiles_per_pulse=32 pulses_per_episode=4 mean_episode_us=256.5 f09_period_ns=138631.5 launches=120878
+active_sms=82 rate=591496.4 gflops=19.382153 z=0.9982
+active_sms=61 rate=547399.5 gflops=17.937187 z=1.0762
+active_sms=41 rate=473517.2 gflops=15.516212 z=1.2260
+active_sms=27 rate=395667.0 gflops=12.965215 z=1.4504
+active_sms=20 rate=340164.3 gflops=11.146504 z=1.7005
+active_sms=16 rate=301004.1 gflops=9.863302 z=1.9346
+active_sms=8 rate=189183.9 gflops=6.199177 z=3.1771
+active_sms=4 rate=107747.6 gflops=3.530674 z=5.4663
