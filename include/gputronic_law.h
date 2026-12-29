@@ -10,6 +10,8 @@ extern "C" {
 
 /* Same fraction as GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC. Gold static_asserts them equal. */
 #define GPUTRONIC_LAW_INTEGRAL_SMS_FRAC 0.20f
+/* Compiled opposing-sign integral scale. Gold uses this when GPUTRONIC_I_UNWIND is unset. */
+#define GPUTRONIC_LAW_I_UNWIND 3.0f
 
 typedef struct {
     float z_hat;
@@ -56,6 +58,7 @@ typedef struct {
     int slew_sms;      /* max SMs per slew step; 0 leaves the command unlimited */
     float slew_s;      /* seconds allowed for one slew step; 0 disables the limiter */
     float slew_credit; /* SMs the limiter may still apply; persisted across ticks */
+    float i_unwind;    /* >1 scales the integral step when error and integral oppose; 0 or 1 keeps 1 */
 } GPUtronicLawPi;
 
 /* One closed-loop tick. Does not apply the caller's final floor clamp.

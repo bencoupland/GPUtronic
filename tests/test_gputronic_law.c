@@ -181,6 +181,48 @@ static void test_integral_clamps(void) {
     expect_int("clamp iupd", (int)s.st_int_upd, 1);
 }
 
+static void test_i_unwind_only_when_signs_oppose(void) {
+    /* Compiled default k = 3 triples an opposing-sign increment and leaves
+     * a same-sign step alone. Explicit 0 or 1 gives the unscaled step.
+     * A scaled step that would cross zero is clamped to zero when the
+     * unscaled step would have stayed on the same side. */
+    GPUtronicLawPi s = base_pi();
+    s.z = 1.30f;
+    s.integral = -0.12f;
+    s.i_unwind = GPUTRONIC_LAW_I_UNWIND;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("unwind opp i", s.integral,
+                bits(-0.12f + GPUTRONIC_LAW_I_UNWIND * (1.5f - 1.30f) * 1e-5f));
+
+    s = base_pi();
+    s.z = 1.30f;
+    s.integral = 0.12f;
+    s.i_unwind = GPUTRONIC_LAW_I_UNWIND;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("unwind same i", s.integral, bits(0.12f + (1.5f - 1.30f) * 1e-5f));
+
+    s = base_pi();
+    s.z = 1.30f;
+    s.integral = -0.12f;
+    s.i_unwind = 0.0f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("unwind off0 i", s.integral, bits(-0.12f + (1.5f - 1.30f) * 1e-5f));
+
+    s = base_pi();
+    s.z = 1.30f;
+    s.integral = -0.12f;
+    s.i_unwind = 1.0f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_bits("unwind off1 i", s.integral, bits(-0.12f + (1.5f - 1.30f) * 1e-5f));
+
+    s = base_pi();
+    s.z = 1.30f;
+    s.integral = -0.005f;
+    s.i_unwind = GPUTRONIC_LAW_I_UNWIND;
+    gputronic_law_pi_tick(&s, 0.01f);
+    expect_bits("unwind zero i", s.integral, bits(0.0f));
+}
+
 static void test_anti_windup_holds_integral(void) {
     /* Trial count below the floor while error is positive: integral stays. */
     GPUtronicLawPi s = base_pi();
@@ -466,6 +508,7 @@ int main(void) {
     test_positive_error_drops();
     test_negative_error_raises();
     test_integral_clamps();
+    test_i_unwind_only_when_signs_oppose();
     test_anti_windup_holds_integral();
     test_iclamp_scaled();
     test_kalman_moves_toward_measurement();

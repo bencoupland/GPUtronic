@@ -49,8 +49,9 @@ extern "C" {
  * episode check gates command 1.5, because those gates pass only when the
  * closed rate falls below 90% of free run.
  * Compiled defaults on this tree: Kp 1.0, Ki 1.5, Kd 0, integral fraction 0.20,
- * and an SM slew of 1 SM per 4 ms. GPUTRONIC_SLEW_SMS=0 or GPUTRONIC_SLEW_MS=0
- * turns the slew limiter off for one run. */
+ * an SM slew of 1 SM per 4 ms, and opposing-sign integral unwind k = 3.
+ * GPUTRONIC_SLEW_SMS=0 or GPUTRONIC_SLEW_MS=0 turns the slew limiter off
+ * for one run. GPUTRONIC_I_UNWIND=0 or 1 turns the unwind off. */
 #define GPUTRONIC_GOLD_TARGET_Z 1.0f
 #define GPUTRONIC_GOLD_KP 1.0f
 #define GPUTRONIC_GOLD_KI 1.5f
