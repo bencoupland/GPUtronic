@@ -2,7 +2,7 @@
 
 | File / dir | Notes |
 |------------|--------|
-| `GPUtronic-GOLD-1.0-FUNCTION-FRAME.md` | Function list. Matches `main` (`1e08d9b`): Kp 1.0, Ki 1.5, integral clamp 20% of the launch, slew 1 SM / 4 ms, opposing-sign integral unwind k = 3, smooth deadband off unless set. |
+| `GPUtronic-GOLD-1.0-FUNCTION-FRAME.md` | Function list. Matches `main` (`ec99d2a`): Kp 1.0, Ki 1.5, integral clamp 20% of the launch, slew 1 SM / 4 ms, opposing-sign integral unwind k = 3, smooth deadband off unless set. |
 | `GOLD-1.0.0-release-post.md` | Launch note |
 | `GOLD-1.0.0-x-thread.md` | X thread draft |
 | `GPUtronic-essay.md` | Project philosophy essay |
