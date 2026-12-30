@@ -194,3 +194,19 @@ A second look this morning found the same stop. The current boot started at 10:1
 The surviving last-night logs were scored again. The seven light checks and the two finished holds match the tables above. `hold-default-b` still ends at the 300 s telemetry line with `n=82` after two silence releases.
 
 This report is the recovery finding on `test-results/2026-12-30_batched-defaults`. No GPU run was started after the reboot. Pass 50 stays stopped until the `Xid` finding is reviewed. `main` stays at `fa58944`.
+
+## Link baseline, 10:55 to 11:05
+
+The link-check order is `docs/directives/fiftieth-pass-link-check-2026-12-30.md` (`ed6df71`). It asks Ben to reseat the riser, then asks for a 10-minute idle baseline of replay count and `AER:` lines. The gate is a nearly flat link. Thousands of new errors in that window stop the pass.
+
+No reseat reboot had happened. The machine was still on the 10:14 boot. Only the desktop was on the card. MPS was not running. This boot still had no `Xid`. The raw samples are `/media/dad/1TB HDD/GPUtronic-logs/2026-12-30_batched-defaults/link-baseline-before-reseat.txt`.
+
+| Time | Link | Replays since reset | Replay rollovers | `AER:` lines | Temp |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 10:55:18 | gen 3 x16 | 13,222 | 49 | 7,587 | 43 °C |
+| 11:05:23 | gen 2 x16 | 16,839 | 57 | 11,141 | 46 °C |
+| 11:05:36 | gen 3 x16 | 16,967 | 57 | 11,216 | 46 °C |
+
+Over those 10 minutes the replay count rose by 3,617 and the `AER:` line count rose by 3,554. That is the same climb the gate names: thousands, with no GPUtronic job running. At the 10-minute sample the link read gen 2. Thirteen seconds later it read gen 3 again. The downshift was brief. The error climb was not.
+
+The gate failed. No GPU run was started. The compiled defaults were not rebuilt. Pass 50 stays stopped until the riser is reseated and a later idle baseline is nearly flat. `main` stays at `fa58944`.
