@@ -11,7 +11,7 @@ BUILD_DIR = build
 HOSTCC ?= gcc
 HOSTCFLAGS = -Wall -Wextra -O2 -Iinclude
 
-.PHONY: all gold lib demo watch check dyno step run transfer transfer-check episode episode-check episode-proof show host-check clean help
+.PHONY: all gold lib demo watch check dyno step run transfer transfer-check episode episode-check episode-proof show neighbour host-check clean help
 
 all: gold lib demo
 
@@ -87,6 +87,14 @@ $(BUILD_DIR)/gputronic_show: src/gputronic_show.cu $(BUILD_DIR)/libgputronic_gol
 	$(NVCC) $(COMMON_FLAGS) -o $@ src/gputronic_show.cu -L$(BUILD_DIR) -lgputronic_gold $(LIBS)
 	@echo "[GPUtronic] Built: $@"
 
+# ---- Neighbour program (separate CUDA process; the controller does not command it) ----
+neighbour: $(BUILD_DIR)/neighbour
+
+$(BUILD_DIR)/neighbour: tools/neighbour.cu | $(BUILD_DIR)
+	@echo "[GPUtronic] Building neighbour..."
+	$(NVCC) $(COMMON_FLAGS) -o $@ tools/neighbour.cu
+	@echo "[GPUtronic] Built: $@"
+
 # ---- Test gates ----
 check: gold
 	./$(BUILD_DIR)/gputronic_gold check
@@ -128,4 +136,5 @@ help:
 	@echo "  make episode-proof - reference run, counting cost, open-loop hold, stock PI"
 	@echo "  make dyno           - Gold SM-count → rate sweep"
 	@echo "  make run            - 30s Gold closed-loop free-run"
+	@echo "  make neighbour      - separate CUDA neighbour for a competing-load run"
 	@echo "  make clean"
