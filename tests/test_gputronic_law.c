@@ -440,6 +440,73 @@ static void test_plant_change(void) {
     expect_int("silence not z miss", p.change, 0);
 }
 
+static void test_plant_return(void) {
+    GPUtronicLawPlant p;
+    memset(&p, 0, sizeof p);
+    p.pulsing = 1;
+    p.rate_ema = 21480474.0f;
+    p.rate_ref = 21480474.0f;
+    p.z = 1.17f;
+    p.target_z = 1.5f;
+    p.watch_s = 20.0;
+    p.dt = 0.01;
+    p.integral = 0.452f;
+    p.iclamp = 0.452f;
+    p.saw_change = 1;
+    /* Unset, the 0.33 miss stays inside the 0.40 band. */
+    for (int i = 0; i < 120; i++) gputronic_law_plant(&p);
+    expect_int("return off stays stuck", p.change, 0);
+
+    p.return_on = 1;
+    p.saw_change = 0;
+    p.return_s = 0.0;
+    p.return_sign = 0;
+    for (int i = 0; i < 120; i++) gputronic_law_plant(&p);
+    expect_int("return needs a prior change", p.change, 0);
+
+    p.saw_change = 1;
+    p.integral = 0.10f;
+    p.return_s = 0.0;
+    p.return_sign = 0;
+    for (int i = 0; i < 120; i++) gputronic_law_plant(&p);
+    expect_int("return needs the rail", p.change, 0);
+
+    p.integral = 0.452f;
+    p.z = 1.48f;
+    p.return_s = 0.0;
+    p.return_sign = 0;
+    for (int i = 0; i < 120; i++) gputronic_law_plant(&p);
+    expect_int("return ignores a hold near the request", p.change, 0);
+
+    p.z = 1.17f;
+    p.return_s = 0.0;
+    p.return_sign = 0;
+    for (int i = 0; i < 99; i++) gputronic_law_plant(&p);
+    expect_int("short return miss", p.change, 0);
+    gputronic_law_plant(&p);
+    expect_int("stranded return", p.change, 1);
+    expect_int("return reason", p.reason, 3);
+
+    p.change = 0;
+    p.reason = 0;
+    p.silence_state = 1;
+    p.return_s = 2.0;
+    gputronic_law_plant(&p);
+    expect_int("silence not return", p.change, 0);
+
+    /* A direction change restarts the return timer. */
+    p.silence_state = 0;
+    p.z = 1.17f;
+    p.return_s = 0.0;
+    p.return_sign = 0;
+    for (int i = 0; i < 50; i++) gputronic_law_plant(&p);
+    p.z = 1.83f;
+    gputronic_law_plant(&p);
+    expect_int("return direction reset", p.change, 0);
+    for (int i = 0; i < 98; i++) gputronic_law_plant(&p);
+    expect_int("return after flip still short", p.change, 0);
+}
+
 static void test_admit_slope_and_side(void) {
     GPUtronicLawAdmit a;
     memset(&a, 0, sizeof a);
@@ -516,6 +583,7 @@ int main(void) {
     test_empty_window_holds_rate();
     test_silence_hold_then_stop();
     test_plant_change();
+    test_plant_return();
     test_admit_slope_and_side();
     test_fit_table();
     if (g_fail) {

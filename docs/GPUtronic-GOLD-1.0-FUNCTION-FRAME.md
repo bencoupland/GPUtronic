@@ -221,7 +221,7 @@ After the table, admission decides whether the PI may run. The full-launch rate 
 3. `open_loop_sms == 0`: the count is the full launch. The integral is 0.
 4. Admission refused: the count is the full launch. The integral is 0.
 5. A control tick that saw no new pulses does not run the PI. The count and the integral stay where they are. If that gap lasts longer than 2 ms, Z also stays at the last estimate. This hold does not wait for an 8 ms window to close, and it does not wait for the longest gap already seen, so a late control tick cannot move the count before the gap is seen. The count goes to the launch and the integral goes to 0 only after the gap is longer than 40 ms and longer than the longest completed pulse gap seen since admission. A gap that is still inside the unit the plant is finishing does not release. The next pulse returns to the PI.
-6. The admitted plant has changed. One case is a collapse: pulses are still arriving, the command is already the launch, and `rate_ema` stays below one quarter of `rate_ref` for 0.25 s. The other case covers either direction. For the first 4 s after admission the Z rule waits, because the count is still leaving the launch. After that, if pulses are still arriving, silence is not holding, and Z stays more than 0.40 away from the request for 1.0 s, the calibration no longer describes the plant. Either case measures `rate_ref` and the table again, then admits or refuses the new table. Silence does not start this remeasurement.
+6. The admitted plant has changed. One case is a collapse: pulses are still arriving, the command is already the launch, and `rate_ema` stays below one quarter of `rate_ref` for 0.25 s. The other case covers either direction. For the first 4 s after admission the Z rule waits, because the count is still leaving the launch. After that, if pulses are still arriving, silence is not holding, and Z stays more than 0.40 away from the request for 1.0 s, the calibration no longer describes the plant. Either case measures `rate_ref` and the table again, then admits or refuses the new table. Silence does not start this remeasurement. `GPUTRONIC_PLANT_RETURN=1` is a test switch, off when unset. After a plant recalibration, if Z stays off the request in the same direction for 1.0 s while the integral is on the rail, the controller recalibrates again even when the miss is inside the 0.40 band.
 7. Otherwise the PI runs:
 
 ```
@@ -256,7 +256,7 @@ so the largest integral correction is 20% of the launch count, in SMs. On an 82-
 
 **Writes.** `active_sms`, then a memory barrier.
 
-**Calculation.** The default grid stays resident. Blocks below `active_sms` do the work and pulse. The others skip both. `gold_service_width` does not launch a new grid unless a run set idle-exit or relaunch. Those two switches are off. They are in section 4.
+**Calculation.** The default grid stays resident. Blocks below `active_sms` do the work and pulse. The others skip both. `gold_service_width` does not launch a new grid unless a run set idle-exit or relaunch. Those two switches are off. They are in section 4. With idle-exit, the control thread posts the wanted count and reads `live_count`. A spawner thread fills holes from a stream pool created at start. A spawn that has not returned in 50 ms prints `[SPAWN] stuck` and the PI continues.
 
 **Code.** The store in `control_thread`. The gate in `gold_persistent_kernel`. `gold_service_width`.
 
@@ -358,7 +358,8 @@ Values in force when a run sets nothing. A test switch left unset keeps the comp
 | Local pulse count | off | `GPUTRONIC_PULSE_LOCAL=1`. One mapped add per block per 1 ms |
 | Cached control words | off | `GPUTRONIC_CTRL_CACHE=1`. Period `GPUTRONIC_CTRL_CACHE_US`, default 1 ms, floor 50 µs. The refresh includes `work_scale_milli` |
 | Quiet idle | off | `GPUTRONIC_IDLE_QUIET=1`. Idle blocks wait 1 ms between reads |
-| Idle block returns | off | `GPUTRONIC_IDLE_EXIT=1`. The host launches a replacement on its own stream |
+| Idle block returns | off | `GPUTRONIC_IDLE_EXIT=1`. The host launches a replacement on a stream from a pool created at start. A spawner thread owns those launches, so the PI tick does not wait. A spawn that has not returned in 50 ms prints `[SPAWN] stuck` |
+| Plant return | off | `GPUTRONIC_PLANT_RETURN=1`. After a plant recalibration, if Z stays off the request in the same direction for 1 s while the integral is on the rail, the controller recalibrates again even when the miss is inside the 0.40 band |
 | Idle blocks still count | off | `GPUTRONIC_IDLE_WORK=1`. Blocks past `active_sms` run the same body and `atomicAdd` into `total_work_pulses`. Unset, those blocks do not. Setting this with idle-exit, relaunch, or quiet idle turns those three off |
 | Relaunch the grid | off | `GPUTRONIC_RELAUNCH=1`. Hold `GPUTRONIC_RELAUNCH_HOLD_US`, default 5 ms, floor 0.5 ms, cap 1 s. Setting this and idle-exit together turns both off |
 | Dependent peak body | off | `GPUTRONIC_PEAK_REPS` (max 256), `GPUTRONIC_PEAK_CHAINS` (max 16), `GPUTRONIC_THREADS` (32 to 1024). Selects a second kernel |

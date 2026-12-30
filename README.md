@@ -645,7 +645,8 @@ Values in force when a run sets nothing. A test switch left unset keeps the comp
 | Local pulse count | off | `GPUTRONIC_PULSE_LOCAL=1`. One mapped add per block per 1 ms |
 | Cached control words | off | `GPUTRONIC_CTRL_CACHE=1`. Period `GPUTRONIC_CTRL_CACHE_US`, default 1 ms, floor 50 µs. The refresh includes `work_scale_milli` |
 | Quiet idle | off | `GPUTRONIC_IDLE_QUIET=1`. Idle blocks wait 1 ms between reads |
-| Idle block returns | off | `GPUTRONIC_IDLE_EXIT=1`. The host launches a replacement on its own stream |
+| Idle block returns | off | `GPUTRONIC_IDLE_EXIT=1`. The host launches a replacement on a stream from a pool created at start. A spawner thread owns those launches, so the PI tick does not wait. A spawn that has not returned in 50 ms prints `[SPAWN] stuck` |
+| Plant return | off | `GPUTRONIC_PLANT_RETURN=1`. After a plant recalibration, if Z stays off the request in the same direction for 1 s while the integral is on the rail, the controller recalibrates again even when the miss is inside the 0.40 band |
 | Idle blocks still count | off | `GPUTRONIC_IDLE_WORK=1`. Blocks past `active_sms` run the same body and `atomicAdd` into `total_work_pulses`. Unset, those blocks do not. Setting this with idle-exit, relaunch, or quiet idle turns those three off |
 | Relaunch the grid | off | `GPUTRONIC_RELAUNCH=1`. Hold `GPUTRONIC_RELAUNCH_HOLD_US`, default 5 ms, floor 0.5 ms, cap 1 s. Setting this and idle-exit together turns both off |
 | Dependent peak body | off | `GPUTRONIC_PEAK_REPS` (max 256), `GPUTRONIC_PEAK_CHAINS` (max 16), `GPUTRONIC_THREADS` (32 to 1024). Selects a second kernel |
