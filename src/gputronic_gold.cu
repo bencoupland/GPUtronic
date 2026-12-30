@@ -817,6 +817,10 @@ struct GPUtronicHandle {
     double plant_off_s;      /* time Z has stayed off the request */
     double plant_watch_from_us; /* admission time; 0 until the table is accepted */
     int plant_changes;
+    int plant_return;        /* test: GPUTRONIC_PLANT_RETURN=1 */
+    int plant_saw_change;    /* 1 after a plant recalibration this run */
+    double plant_return_s;
+    int plant_return_sign;
     /* Pulse-gap measurement. Filled by the control thread, printed at stop. */
     double gap_last_us;
     double gap_max_us;
@@ -893,11 +897,22 @@ struct GPUtronicHandle {
     unsigned int* d_slot;
     cudaStream_t side_stream;
     int side_on;
-    /* One stream per idle-exit refill. A second launch on the same stream
-     * waits until the first refill kernel returns, and that kernel stays
-     * resident, so the refill never starts. */
-    cudaStream_t wave_stream[64];
+    /* Idle-exit refill streams. Created once at start, before the persistent
+     * kernel. A stream is reused only after its previous refill has returned.
+     * A second launch on a stream whose refill is still resident would wait,
+     * so the pool is large enough for one live refill grid per launch block. */
+    cudaStream_t wave_stream[128];
     int n_waves;
+    pthread_t spawn_thr;
+    int spawn_thr_on;
+    volatile int spawn_stop;
+    volatile int spawn_want;
+    volatile int spawn_live;
+    volatile int spawn_in_cuda;
+    volatile int spawn_base;
+    volatile int spawn_n;
+    volatile int spawn_stuck_printed;
+    double spawn_cuda_t0;
     cudaStream_t kstream;
     int kstream_on;
     int peak_reps;
@@ -1151,6 +1166,8 @@ static void gold_build_table(GPUtronicHandle* h) {
         gputronic_law_admit(&ad);
         h->admitted = ad.admit;
         h->plant_off_s = 0.0;
+        h->plant_return_s = 0.0;
+        h->plant_return_sign = 0;
         h->plant_watch_from_us = h->admitted ? now_us() : 0.0;
         if (h->admitted) {
             h->admit_seq++;
@@ -1225,8 +1242,37 @@ static void gold_note_smids(GPUtronicHandle* h, int nblocks, int block_base) {
     fflush(stdout);
 }
 
+/* A pre-created stream whose previous refill has returned. Query is
+ * non-blocking. cudaErrorNotReady is cleared so a later launch check is clean. */
+static int gold_take_spawn_stream(GPUtronicHandle* h, cudaStream_t* out) {
+    for (int i = 0; i < h->n_waves; i++) {
+        cudaError_t q = cudaStreamQuery(h->wave_stream[i]);
+        if (q == cudaSuccess) {
+            *out = h->wave_stream[i];
+            return 1;
+        }
+        if (q == cudaErrorNotReady) {
+            (void)cudaGetLastError();
+            continue;
+        }
+        (void)cudaGetLastError();
+    }
+    return 0;
+}
+
+static int gold_live_below(GPUtronicHandle* h, int want) {
+    int live = 0;
+    if (!h->h_slot || want <= 0) return 0;
+    if (want > h->cfg.num_sm) want = h->cfg.num_sm;
+    for (int i = 0; i < want; i++) {
+        if (h->h_slot[i] != 0u) live++;
+    }
+    return live;
+}
+
 /* Idle-exit only. A logical SM whose slot is 0 is not running. Claim it and
- * launch a block. Contiguous holes go out as one grid. */
+ * launch a block. Contiguous holes go out as one grid. Streams come from the
+ * pool created at start. This function does not create a stream. */
 static void gold_spawn_holes(GPUtronicHandle* h, int want) {
     if (!h->idle_exit || !h->h_slot || !h->side_on) return;
     if (h->h_ctrl->control_flags & GPUTRONIC_FLAG_STOP) return;
@@ -1249,17 +1295,20 @@ static void gold_spawn_holes(GPUtronicHandle* h, int want) {
         cudaStream_t wave;
         cudaError_t err = cudaSuccess;
         const char* how = "ok";
-        if (h->n_waves >= 64) {
+        h->spawn_base = lo;
+        h->spawn_n = n;
+        h->spawn_cuda_t0 = t0;
+        __sync_synchronize();
+        h->spawn_in_cuda = 1;
+        if (!gold_take_spawn_stream(h, &wave)) {
             err = cudaErrorUnknown;
-            how = "wave cap";
-        } else if ((err = cudaStreamCreateWithFlags(&wave, cudaStreamNonBlocking)) != cudaSuccess) {
-            how = cudaGetErrorString(err);
+            how = "no free stream";
         } else {
-            h->wave_stream[h->n_waves++] = wave;
             gold_launch_this(h, n, lo, wave);
             err = cudaGetLastError();
             if (err != cudaSuccess) how = cudaGetErrorString(err);
         }
+        h->spawn_in_cuda = 0;
         h->spawn_count++;
         printf("[SPAWN] base=%d n=%d us=%.0f count=%u %s\n",
                lo, n, now_us() - t0, h->spawn_count, how);
@@ -1269,6 +1318,38 @@ static void gold_spawn_holes(GPUtronicHandle* h, int want) {
             return;
         }
         gold_note_smids(h, n, lo);
+    }
+    h->spawn_live = gold_live_below(h, want);
+}
+
+static void* gold_spawn_thread(void* arg) {
+    GPUtronicHandle* h = (GPUtronicHandle*)arg;
+    while (!h->spawn_stop && h->running) {
+        if (h->h_ctrl && (h->h_ctrl->control_flags & GPUTRONIC_FLAG_STOP)) break;
+        int want = h->spawn_want;
+        if (want < GPUTRONIC_SM_FLOOR) want = h->cfg.num_sm;
+        gold_spawn_holes(h, want);
+        usleep(100);
+    }
+    return NULL;
+}
+
+/* Control thread only posts the wanted count and reads live_count. A spawn
+ * that has not returned in 50 ms is printed here; the PI does not wait. */
+static void gold_post_spawn(GPUtronicHandle* h, int n_cmd) {
+    h->spawn_want = n_cmd;
+    h->spawn_live = gold_live_below(h, n_cmd);
+    __sync_synchronize();
+    if (h->spawn_in_cuda) {
+        double waited = now_us() - h->spawn_cuda_t0;
+        if (waited > 50000.0 && !h->spawn_stuck_printed) {
+            printf("[SPAWN] stuck base=%d n=%d wait_us=%.0f live=%d\n",
+                   h->spawn_base, h->spawn_n, waited, h->spawn_live);
+            fflush(stdout);
+            h->spawn_stuck_printed = 1;
+        }
+    } else {
+        h->spawn_stuck_printed = 0;
     }
 }
 
@@ -1661,16 +1742,30 @@ static void* control_thread(void* arg) {
             pl.off_s = h->plant_off_s;
             pl.watch_s = h->plant_watch_from_us > 0.0
                              ? (t - h->plant_watch_from_us) * 1e-6 : 0.0;
+            pl.return_on = h->plant_return;
+            pl.saw_change = h->plant_saw_change;
+            pl.integral = h->integral;
+            pl.iclamp = h->iclamp;
+            pl.return_s = h->plant_return_s;
+            pl.return_sign = h->plant_return_sign;
             gputronic_law_plant(&pl);
             h->plant_low_s = pl.low_s;
             h->plant_off_s = pl.off_s;
+            h->plant_return_s = pl.return_s;
+            h->plant_return_sign = pl.return_sign;
             if (pl.change) {
+                const char* why = "collapse";
+                if (pl.reason == 2) why = "z";
+                else if (pl.reason == 3) why = "return";
                 printf("[PLANT] rate_ema=%.1f rate_ref=%.1f z=%.3f target=%.2f reason=%s; recalibrating\n",
                        (double)h->rate_ema, (double)h->rate_ref, (double)h->z_hat,
-                       (double)h->cfg.target_z, pl.reason == 2 ? "z" : "collapse");
+                       (double)h->cfg.target_z, why);
                 h->plant_changes++;
+                h->plant_saw_change = 1;
                 h->plant_low_s = 0.0;
                 h->plant_off_s = 0.0;
+                h->plant_return_s = 0.0;
+                h->plant_return_sign = 0;
                 h->plant_watch_from_us = 0.0;
                 h->calibrated = 0;
                 h->probing = 0;
@@ -1834,7 +1929,8 @@ static void* control_thread(void* arg) {
         h->held_sms = n_cmd;
         h->h_ctrl->active_sms = n_cmd;
         __sync_synchronize();
-        gold_service_width(h, n_cmd);
+        if (h->idle_exit) gold_post_spawn(h, n_cmd);
+        else gold_service_width(h, n_cmd);
 
         h->h_ctrl->target_z = h->cfg.target_z;
         h->h_ctrl->z_raw = z_raw;
@@ -2306,6 +2402,12 @@ int gputronic_start(GPUtronicHandle* h) {
                 printf("[IDLE] slot map failed; exit switch is off for this run\n");
             }
         }
+        {
+            const char* pret = getenv("GPUTRONIC_PLANT_RETURN");
+            h->plant_return = (pret && strcmp(pret, "1") == 0) ? 1 : 0;
+            if (h->plant_return)
+                printf("[PLANT] return on: after a recalibration, Z off the request for 1 s on the integral rail recalibrates again\n");
+        }
         h->peak_reps = 1;
         h->peak_chains = 1;
         h->peak_acc = 0;
@@ -2455,6 +2557,21 @@ int gputronic_start(GPUtronicHandle* h) {
                 }
             }
         }
+        if (h->idle_exit) {
+            int made = 0;
+            for (int i = 0; i < 128; i++) {
+                if (cudaStreamCreateWithFlags(&h->wave_stream[i], cudaStreamNonBlocking) != cudaSuccess)
+                    break;
+                made++;
+            }
+            h->n_waves = made;
+            if (made < 128) {
+                printf("[IDLE] spawn stream pool made %d of 128; exit switch is off for this run\n", made);
+                h->idle_exit = 0;
+            } else {
+                printf("[IDLE] spawn streams %d, created before the persistent kernel\n", made);
+            }
+        }
         cudaStream_t launch_stream = h->kstream_on ? h->kstream : 0;
         gold_launch_this(h, h->cfg.num_sm, 0, launch_stream);
         h->launched_n = h->cfg.num_sm;
@@ -2499,6 +2616,18 @@ int gputronic_start(GPUtronicHandle* h) {
         h->running = 0;
         return -1;
     }
+    if (h->idle_exit) {
+        h->spawn_want = h->cfg.num_sm;
+        h->spawn_stop = 0;
+        if (pthread_create(&h->spawn_thr, NULL, gold_spawn_thread, h) != 0) {
+            fprintf(stderr, "[GPUtronic] spawn thread failed\n");
+            h->h_ctrl->control_flags |= GPUTRONIC_FLAG_STOP;
+            h->running = 0;
+            pthread_join(h->thr, NULL);
+            return -1;
+        }
+        h->spawn_thr_on = 1;
+    }
 
     h->started = 1;
     return 0;
@@ -2514,6 +2643,11 @@ void gputronic_stop(GPUtronicHandle* h) {
     if (h->h_ctrl) h->h_ctrl->control_flags |= GPUTRONIC_FLAG_STOP;
     gold_guest_halt(h);
     pthread_join(h->thr, NULL);
+    if (h->spawn_thr_on) {
+        h->spawn_stop = 1;
+        pthread_join(h->spawn_thr, NULL);
+        h->spawn_thr_on = 0;
+    }
     cudaDeviceSynchronize();
     if (h->gap_windows > 0ULL) {
         printf("[GAP] windows=%llu empty=%llu empty_run_max=%llu max_gap_us=%.0f max_tick_us=%.0f silence=%d silence_now=%d tail_us=%.0f plant=%d\n",
@@ -2586,7 +2720,7 @@ void gputronic_destroy(GPUtronicHandle* h) {
     if (!h) return;
     if (h->started) gputronic_stop(h);
     if (h->smid_boot) free(h->smid_boot);
-    for (int i = 0; i < h->n_waves && i < 64; i++) cudaStreamDestroy(h->wave_stream[i]);
+    for (int i = 0; i < h->n_waves && i < 128; i++) cudaStreamDestroy(h->wave_stream[i]);
     if (h->guest_stream_on) cudaStreamDestroy(h->guest_stream);
     if (h->h_guest_pulses) cudaFreeHost(h->h_guest_pulses);
     if (h->h_guest_stop) cudaFreeHost(h->h_guest_stop);
@@ -3753,6 +3887,7 @@ static void usage(const char* argv0) {
     printf("    GPUTRONIC_IDLE_WORK=1          # idle blocks do the work and add to the one total\n");
     printf("    GPUTRONIC_TARGET_Z=<z>         # loadfile/loadstep only; unset keeps 1.0\n");
     printf("    GPUTRONIC_IDLE_EXIT=1          # idle block returns; host launches the rest\n");
+    printf("    GPUTRONIC_PLANT_RETURN=1       # test: recalibrate a stranded reference after a plant change\n");
     printf("    GPUTRONIC_RELAUNCH=1           # new grid at the commanded count\n");
     printf("    GPUTRONIC_RELAUNCH_HOLD_US=5000\n");
     printf("    GPUTRONIC_PEAK_REPS / GPUTRONIC_PEAK_CHAINS / GPUTRONIC_THREADS\n");

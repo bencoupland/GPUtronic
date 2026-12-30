@@ -282,6 +282,37 @@ void gputronic_law_plant(GPUtronicLawPlant* p) {
         p->change = 1;
         p->reason = 2;
     }
+    /* After a recalibration the 0.40 band can miss a stranded reference:
+     * Z sits inside that band, the integral is on the rail, and the count
+     * cannot reach the request. The return check is off unless asked. */
+    if (!p->return_on || !p->saw_change || !watching) {
+        p->return_s = 0.0;
+        p->return_sign = 0;
+        return;
+    }
+    {
+        float rband = p->return_band > 0.0f ? p->return_band : 0.08f;
+        double rneed = p->return_after_s > 0.0 ? p->return_after_s : 1.0;
+        float err = p->z - p->target_z;
+        int sign = 0;
+        int on_rail = p->iclamp > 0.0f && fabsf(p->integral) >= p->iclamp * 0.999f;
+        if (err > rband) sign = 1;
+        else if (err < -rband) sign = -1;
+        if (sign == 0 || !on_rail) {
+            p->return_s = 0.0;
+            p->return_sign = 0;
+            return;
+        }
+        if (p->return_sign != sign) {
+            p->return_s = 0.0;
+            p->return_sign = sign;
+        }
+        if (p->dt > 0.0) p->return_s += p->dt;
+        if (!p->change && p->return_s >= rneed) {
+            p->change = 1;
+            p->reason = 3;
+        }
+    }
 }
 
 void gputronic_law_admit(GPUtronicLawAdmit* a) {

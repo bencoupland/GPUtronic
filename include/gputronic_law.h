@@ -134,14 +134,27 @@ typedef struct {
     double watch_s;      /* seconds since this admission */
     double settle_s;     /* 0 uses 4.0 s; the Z rule waits out the settle */
     double off_after_s;  /* 0 uses 1.0 s */
-    int reason;          /* 0 none, 1 collapse, 2 Z stayed off the request */
+    int reason;          /* 0 none, 1 collapse, 2 Z stayed off the request, 3 return */
+    /* Test only. Unset, the return check stays off and the two rules above
+     * are unchanged. After a plant recalibration, Z that stays off the
+     * request in the same direction for return_after_s, while the integral
+     * is on the rail, recalibrates again even inside the 0.40 band. */
+    int return_on;
+    int saw_change;      /* 1 after a plant recalibration this run */
+    float integral;
+    float iclamp;
+    float return_band;   /* 0 uses 0.08 */
+    double return_s;     /* time the return miss has stayed in one direction */
+    double return_after_s; /* 0 uses 1.0 s */
+    int return_sign;     /* -1 Z below the request, +1 above, 0 not watching */
 } GPUtronicLawPlant;
 
 /* After admission, a rate that stays below one quarter of rate_ref, while
  * pulses continue and the count is already the launch, is a plant change.
  * A second rule covers either direction: after a settle, Z that stays more
  * than the band away from the request is also a plant change. Silence is a
- * separate path and does not count as a plant change. */
+ * separate path and does not count as a plant change.
+ * The return check is off unless return_on is set. */
 void gputronic_law_plant(GPUtronicLawPlant* p);
 
 typedef struct {
