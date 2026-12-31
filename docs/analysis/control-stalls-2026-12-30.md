@@ -2,7 +2,7 @@
 
 Fifty-first pass. Branch `test-results/2026-12-30_control-stalls`, started from `main` at `52ecc78`. Code `c145e4f` prints a wall-clock `[STALL]` line when a calibrated control-tick gap exceeds 20 ms, and pins the control thread when `GPUTRONIC_CTRL_CPU=<n>` is set. Unset leaves the thread unpinned. Logs are `/media/dad/1TB HDD/GPUtronic-logs/2026-12-30_control-stalls/`.
 
-This note is the record after Hold C. Hold D and the light checks are still to run.
+This note is the record after Hold D. The light checks are still to run.
 
 ## Setup
 
@@ -63,3 +63,13 @@ The hold stopped cleanly. `rate_ref` was 41,705,044 pulses/s. From 8 s to 300 s,
 Gold printed no `[STALL]` line. The CSV had no gap over 20 ms. Longest tick was 7,368 µs. Longest pulse gap was 7,436 µs. Every 10 s link sample read gen 3 x16. The hold started at 23:00:02, one second after the hourly `timeshift --check` cron, and still had no stall over 20 ms.
 
 The kernel logged 1,897 `AER:` lines, 378.6 lines/min. Pinning kept the hold under 20 ms. It did not beat Hold B: Hold B's longest tick was 1,850 µs, and Hold C's was 7,368 µs. Hold D therefore repeats Hold B, not Hold C, with `GPUTRONIC_IDLE_EXIT=1`.
+
+## Hold D, idle-exit on the Hold B setup
+
+Hold D repeated Hold B with `GPUTRONIC_IDLE_EXIT=1`. The control thread stayed unpinned. Gold printed `[IDLE] exit on` and created 128 spawn streams before the persistent kernel.
+
+The hold stopped cleanly. `rate_ref` was 49,418,188 pulses/s. From 8 s to 300 s, mean Z was 1.4656, 95.9% in band, count 55.61 (54–60). Mean Z against 1.5 was 1.4656. `plant=0`. Silence releases 0. Spawns 665, median 31 µs, max 262 µs. No `[SPAWN] stuck`. Live count 56.
+
+Gold printed no `[STALL]` line. The CSV had no gap over 20 ms. Longest tick was 1,910 µs. The kernel logged 1,823 `AER:` lines, 363.3 lines/min.
+
+Before Hold D the idle link read gen 1, and `display_active` read Disabled. This seat issued no display-blanking command. The first 10 s sample of the hold still read gen 1; the other 30 samples read gen 3 x16. After the hold the link again read gen 1 at idle. Correctable link counts stayed logged only.
