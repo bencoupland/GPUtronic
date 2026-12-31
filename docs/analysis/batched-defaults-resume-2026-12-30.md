@@ -34,4 +34,26 @@ The gate number is the CHECK mean, 1.504, against the 1.5 request. Continuous me
 
 Link counts for this run, logged only: before, 5,933 replays and 8,760 `AER:` lines; after, 8,988 replays and 9,070 `AER:` lines.
 
-The later Pass 50 steps have not been run yet on this resume.
+## Step 5: light checks
+
+These checks ran from 19:46:05 to 19:53:50. Every run stopped cleanly. No stop rule fired. Gain, slew, and unwind env vars were unset. Each check kept its own CSV. In-band share is the share of closed-loop CSV ticks inside 0.08 of 1.5, from t >= 4 s on Gold and from t >= 3 s on Transfer and Episode.
+
+| Check | CHECK mean | Continuous mean | In-band share | Dyno R² | Admission | Gate |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| Gold, compiled defaults | 1.444 | 1.494 | 78.7% | 1.0000 | 1 | PASS |
+| Transfer, compiled defaults | 1.498 | 1.482 | 78.2% | 0.9957 | 1 | PASS |
+| Episode, compiled defaults | 1.474 | 1.492 | 72.3% | 0.8550 | 1 | PASS |
+| Gold, both switches `=0` | 1.483 | 1.484 | 84.6% | 0.9955 | 1 | PASS |
+| Transfer, both switches `=0` | 1.458 | 1.464 | 79.2% | 0.9921 | 1 | PASS |
+| Episode, both switches `=0` | 1.481 | 1.478 | 74.5% | 0.8522 | 1 | PASS |
+| Gold, `GPUTRONIC_IDLE_EXIT=1` | 1.440 | 1.477 | 84.9% | 0.9995 | 1 | PASS |
+
+The compiled-default Gold check printed `pulse_local=1` and `ctrl_cache=1`. The off check printed `pulse_local=0` and `ctrl_cache=0`. Transfer and Episode do not take the Gold pulse batch or the Gold control cache. Their kernels still publish with one mapped `atomicAdd` per pulse. Setting the Gold off switches did not change that path. Idle-exit also does not apply to Transfer or Episode, because they do not launch the Gold self-test kernel.
+
+The idle-exit Gold check printed `[IDLE] exit on` and admitted. Pass 49's light idle-exit Gold check failed because that light table stayed flat. On this build the idle-exit dyno R² was 0.9995, and the closed loop admitted and passed. The CHECK mean sat at 1.440, and the continuous mean sat at 1.477.
+
+Against the 1.5 request, the compiled-default continuous means were Gold 1.494, Transfer 1.482, and Episode 1.492.
+
+One row of link counts for the light-check step, logged only: at 19:46:00, before the first light check, 9,169 replays and 9,267 `AER:` lines; at 19:53:50, after the idle-exit Gold check, 26,361 replays and 12,262 `AER:` lines. One pre-run sample, before the idle-exit Gold check, read gen 2 x16. The run itself finished at gen 3 x16. No drop rule fired.
+
+The flat-body diagnostic, the six holds, and the load steps have not been run yet on this resume.
