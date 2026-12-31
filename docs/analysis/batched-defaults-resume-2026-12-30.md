@@ -73,4 +73,23 @@ The light Gold dyno ran with `GPUTRONIC_IDLE_EXIT=1` from 19:54:42 to 19:55:00. 
 
 The live count now moves the rate on the light body. From 82 SMs to 4 SMs the rate fell from 279.8 million to 15.0 million. The last `[SMID] live_count` was 4. Link counts, logged only: before, 26,561 replays and 12,524 `AER:` lines; after, 27,413 replays and 12,675 `AER:` lines.
 
-The six holds and the load steps have not been run yet on this resume.
+## Step 7: first hold pair
+
+Two no-MPS 300 s full-pipe holds at Z = 1.5 ran from 19:56:49 to 20:08:19. Default idle first, then `GPUTRONIC_IDLE_EXIT=1`. Both printed `pulse_local=1` and `ctrl_cache=1`. The idle-exit hold printed `[IDLE] exit on`. Gain, slew, and unwind env vars were unset. Both admitted, reached t = 300 s, and printed `Stopped cleanly`. No silence release to 82. No stop rule fired. MPS was not running. The scored window is 8 s to 300 s.
+
+| Hold | `rate_ref` | Continuous mean | In 0.08 band | Count | Rate | Spawns | Spawn median / max | Longest tick | `live_count` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| default a | 46,260,772 | 1.4665 | 68.4% | 55.35 (50–63) | 31,605,229 | 0 | — | 122,215 µs | — |
+| idle-exit a | 42,914,232 | 1.4681 | 75.9% | 50.47 (46–57) | 29,277,637 | 2,063 | 28 / 176 µs | 54,682 µs | 50 |
+
+Default a moved the SM count 4,925 times in the scored window, with 16 silence hold-and-resume pairs. Idle-exit a moved it 4,012 times, with 7 silence pairs. `integral_on_rail` was 0. `plant=0`. Empty windows were 0. No `[SPAWN] stuck` line printed. Counted throughput was 33.14 TFLOP/s on default a and 30.70 TFLOP/s on idle-exit a. Those rates are not compared across the two plants. `n_ff` was 61.0 on default a and 55.7 on idle-exit a.
+
+Neither hold is clean by the Pass 49 rule. That rule asks for no silence release, no pulse gap over 20 ms, and no control-tick stall over 20 ms. Default a had CSV gaps of 122.2 ms at t = 124.509 s and 47.9 ms at t = 249.439 s. Idle-exit a had gaps of 54.7 ms at t = 62.264 s, 46.6 ms at t = 124.690 s, and 30.0 ms at t = 249.771 s. On each gap the count stayed at the held SM count. Z dipped, then the loop continued. Last night's matching holds stayed under 9 ms.
+
+The stop path was clean. Default a ended at t = 300 s with n = 55. The Gold process ran 300.806 s. Idle-exit a ended at t = 300 s with n = 50. The Gold process ran 301.742 s. Neither hold released to 82 before `Stopped cleanly`.
+
+During this pair, `fault-check.sh` scanned the whole boot kernel journal on every 1 s watch. After the pair that scan took about 1.8 s, because the journal now holds tens of thousands of correctable `AER:` lines. The remaining holds keep the same stop rules, and the in-run watch reads only the last 20 s of the kernel journal. The before-and-after fault check still scans the whole boot.
+
+Link counts, logged only: default a, before 27,776 replays and 13,229 `AER:` lines, after 51,126 replays and 15,269 `AER:` lines; idle-exit a, before 51,441 replays and 15,709 `AER:` lines, after 64,079 replays and 17,701 `AER:` lines. Both runs stayed at gen 3 x16. Replay counters rolled during the pair.
+
+The other four holds and the load steps have not been run yet.
