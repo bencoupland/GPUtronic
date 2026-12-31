@@ -2,7 +2,7 @@
 
 Fifty-first pass. Branch `test-results/2026-12-30_control-stalls`, started from `main` at `52ecc78`. Code `c145e4f` prints a wall-clock `[STALL]` line when a calibrated control-tick gap exceeds 20 ms, and pins the control thread when `GPUTRONIC_CTRL_CPU=<n>` is set. Unset leaves the thread unpinned. Logs are `/media/dad/1TB HDD/GPUtronic-logs/2026-12-30_control-stalls/`.
 
-This note is the record after Hold A. Later holds are still to run.
+This note is the record after Hold B. Later holds are still to run.
 
 ## Setup
 
@@ -41,3 +41,15 @@ Within 50 ms of each stall start:
 Chance coverage of a ±50 ms window was 18.3% for `AER:` lines, 21.2% for `nvidia-smi` starts, and 8.7% for fault-watch starts. Two of six stalls had an `AER:` line within 50 ms of the printed resume time. Zero of six had a fault-watch start within 50 ms of the resume time. The live fault watch itself took a median 118 ms, with a full `nvidia-smi` median of 39 ms.
 
 Hold A therefore shows that Pass 50's stalls are back on this boot, that they still look timed, and that most of them do not start inside a fault-watch poll. One stall did overlap a full `nvidia-smi` dump. Hold B turns that watch off.
+
+## Hold B, watch off
+
+Hold B used the same plant, compiled defaults, default idle, and unpinned control thread. The in-run fault watch was off. The 1 Hz temperature guard stayed. Link speed was sampled every 10 s. Before-and-after fault checks stayed.
+
+The hold stopped cleanly. `rate_ref` was 41,291,704 pulses/s. From 8 s to 300 s, mean Z was 1.4814, 76.6% in band, count 48.96 (47–56). Mean Z against 1.5 was 1.4814. `plant=0`. Silence releases 0. `integral_on_rail=0`.
+
+Gold printed no `[STALL]` line. The CSV had no gap over 20 ms. Longest tick was 1,850 µs. Longest pulse gap was 4,284 µs. Every 10 s link sample read gen 3 x16.
+
+The kernel still logged 1,936 `AER:` lines during the hold, 385.8 lines/min, against Hold A's 406.2 lines/min. Replay rollover count rose from 25 to 29. Correctable link noise continued. The 22–147 ms stalls did not.
+
+Turning off the Pass 50 in-run watch brought this hold back under 20 ms. The remaining 1 Hz temperature poll did not recreate the stalls. Hold C repeats Hold B with the control thread pinned to CPU 10.
