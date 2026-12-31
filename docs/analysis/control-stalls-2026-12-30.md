@@ -2,7 +2,7 @@
 
 Fifty-first pass. Branch `test-results/2026-12-30_control-stalls`, started from `main` at `52ecc78`. Code `c145e4f` prints a wall-clock `[STALL]` line when a calibrated control-tick gap exceeds 20 ms, and pins the control thread when `GPUTRONIC_CTRL_CPU=<n>` is set. Unset leaves the thread unpinned. Logs are `/media/dad/1TB HDD/GPUtronic-logs/2026-12-30_control-stalls/`.
 
-This note is the record after Hold B. Later holds are still to run.
+This note is the record after Hold C. Hold D and the light checks are still to run.
 
 ## Setup
 
@@ -53,3 +53,13 @@ Gold printed no `[STALL]` line. The CSV had no gap over 20 ms. Longest tick was 
 The kernel still logged 1,936 `AER:` lines during the hold, 385.8 lines/min, against Hold A's 406.2 lines/min. Replay rollover count rose from 25 to 29. Correctable link noise continued. The 22–147 ms stalls did not.
 
 Turning off the Pass 50 in-run watch brought this hold back under 20 ms. The remaining 1 Hz temperature poll did not recreate the stalls. Hold C repeats Hold B with the control thread pinned to CPU 10.
+
+## Hold C, control thread pinned
+
+Hold C repeated Hold B with `GPUTRONIC_CTRL_CPU=10`. CPU 10 is on NUMA node 0 and is not in the GPU or AER IRQ affinity lists. Gold printed `[CTRL] cpu=10`. The matching thread's allowed CPU list was `10`. Other Gold threads stayed on `0-87`.
+
+The hold stopped cleanly. `rate_ref` was 41,705,044 pulses/s. From 8 s to 300 s, mean Z was 1.4592, 73.7% in band, count 49.20 (48–54). Mean Z against 1.5 was 1.4592. `plant=0`. Silence releases 0.
+
+Gold printed no `[STALL]` line. The CSV had no gap over 20 ms. Longest tick was 7,368 µs. Longest pulse gap was 7,436 µs. Every 10 s link sample read gen 3 x16. The hold started at 23:00:02, one second after the hourly `timeshift --check` cron, and still had no stall over 20 ms.
+
+The kernel logged 1,897 `AER:` lines, 378.6 lines/min. Pinning kept the hold under 20 ms. It did not beat Hold B: Hold B's longest tick was 1,850 µs, and Hold C's was 7,368 µs. Hold D therefore repeats Hold B, not Hold C, with `GPUTRONIC_IDLE_EXIT=1`.
