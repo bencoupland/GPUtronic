@@ -92,4 +92,21 @@ During this pair, `fault-check.sh` scanned the whole boot kernel journal on ever
 
 Link counts, logged only: default a, before 27,776 replays and 13,229 `AER:` lines, after 51,126 replays and 15,269 `AER:` lines; idle-exit a, before 51,441 replays and 15,709 `AER:` lines, after 64,079 replays and 17,701 `AER:` lines. Both runs stayed at gen 3 x16. Replay counters rolled during the pair.
 
-The other four holds and the load steps have not been run yet.
+## Step 7: second hold pair
+
+The second pair ran from 20:11:11 to 20:21:53, default idle then idle-exit. The in-run fault watch now reads only the last 20 s of the kernel journal. Both holds printed `pulse_local=1` and `ctrl_cache=1`. The idle-exit hold printed `[IDLE] exit on`. Both admitted, reached t = 300 s, and printed `Stopped cleanly`. No silence release to 82. No stop rule fired.
+
+| Hold | `rate_ref` | Continuous mean | In 0.08 band | Count | Rate | Spawns | Spawn median / max | Longest tick | `live_count` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| default b | 42,818,580 | 1.4667 | 71.4% | 51.10 (47–57) | 29,248,951 | 0 | — | 88,273 µs | — |
+| idle-exit b | 45,537,268 | 1.4656 | 68.8% | 53.68 (49–60) | 31,133,821 | 3,347 | 28 / 274 µs | 71,879 µs | 53 |
+
+Default b moved the SM count 5,100 times in the scored window, with 5 silence hold-and-resume pairs. Idle-exit b moved it 6,589 times, with 5 silence pairs. `integral_on_rail` was 0. `plant=0`. Empty windows were 0. No `[SPAWN] stuck` line printed. Counted throughput was 30.67 TFLOP/s on default b and 32.65 TFLOP/s on idle-exit b. `n_ff` was 55.2 and 58.1.
+
+Neither hold is clean by the Pass 49 rule. Default b had five CSV gaps over 20 ms, the longest 88.3 ms at t = 224.287 s. Idle-exit b had four, the longest 71.9 ms at t = 159.633 s. One later tick on idle-exit b, at t = 159.736 s, read Z = 0.748 while the count stayed at 52. The count did not release to 82. The cheaper journal watch did not remove these stalls.
+
+Default b ended at t = 300 s with n = 52. The Gold process ran 300.799 s. Idle-exit b ended at t = 300 s with n = 53. The Gold process ran 300.850 s.
+
+Link counts, logged only: default b, before 64,627 replays and 18,591 `AER:` lines, after 17,286 replays with rollover 15 and 20,627 `AER:` lines; idle-exit b, before 17,390 replays and 20,774 `AER:` lines, after 31,782 replays and 22,761 `AER:` lines. Both runs stayed at gen 3 x16.
+
+Across the first two pairs, continuous mean Z sat at 1.4656 to 1.4681 on every hold. Idle-exit did not beat default idle on mean Z. In-band share was higher on idle-exit a and lower on idle-exit b. The third pair has not been run yet.
