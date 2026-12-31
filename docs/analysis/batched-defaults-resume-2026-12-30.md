@@ -56,4 +56,21 @@ Against the 1.5 request, the compiled-default continuous means were Gold 1.494, 
 
 One row of link counts for the light-check step, logged only: at 19:46:00, before the first light check, 9,169 replays and 9,267 `AER:` lines; at 19:53:50, after the idle-exit Gold check, 26,361 replays and 12,262 `AER:` lines. One pre-run sample, before the idle-exit Gold check, read gen 2 x16. The run itself finished at gen 3 x16. No drop rule fired.
 
-The flat-body diagnostic, the six holds, and the load steps have not been run yet on this resume.
+## Step 6: flat-body diagnostic
+
+The light Gold dyno ran with `GPUTRONIC_IDLE_EXIT=1` from 19:54:42 to 19:55:00. It printed `pulse_local=1`, `ctrl_cache=1`, and `[IDLE] exit on`. Admission was 1. Dyno R² was 0.9994. The run printed `RESULT: PASS` and stopped cleanly. No stop rule fired.
+
+| Live SMs | Rate, pulses/s |
+| ---: | ---: |
+| 82 | 279,841,832.1 |
+| 61 | 212,614,224.8 |
+| 54 | 189,324,061.0 |
+| 41 | 146,175,192.5 |
+| 27 | 98,259,966.5 |
+| 20 | 73,185,413.3 |
+| 8 | 29,779,389.3 |
+| 4 | 14,986,641.6 |
+
+The live count now moves the rate on the light body. From 82 SMs to 4 SMs the rate fell from 279.8 million to 15.0 million. The last `[SMID] live_count` was 4. Link counts, logged only: before, 26,561 replays and 12,524 `AER:` lines; after, 27,413 replays and 12,675 `AER:` lines.
+
+The six holds and the load steps have not been run yet on this resume.
