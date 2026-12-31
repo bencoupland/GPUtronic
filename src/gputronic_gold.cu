@@ -174,14 +174,15 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
  * default. After calibration the host sets GPUTRONIC_FLAG_SELECT and the block
  * index gate is replaced: a block works if its launch pass ((%%smid %% 14) / 2)
  * is in the list, or if its physical SM id is in the list.
- * GPUTRONIC_PULSE_LOCAL=1 is a test switch, off by default. Each warp counts
- * pulses in a register. The block leader adds that batch to the mapped pulse
- * counter about once a millisecond. Control-word reads stay every pass.
- * GPUTRONIC_CTRL_CACHE=1 is a separate test switch, off by default. The block
- * leader reads the mapped control words, including work_scale_milli, once per
+ * GPUTRONIC_PULSE_LOCAL is compiled on. Each warp counts pulses in a register.
+ * The block leader adds that batch to the mapped pulse counter about once a
+ * millisecond. GPUTRONIC_PULSE_LOCAL=0 turns the batch off for one run.
+ * GPUTRONIC_CTRL_CACHE is compiled on, separately. The block leader reads the
+ * mapped control words, including work_scale_milli, once per
  * GPUTRONIC_CTRL_CACHE_US (default 1000, floor 50) and the block uses that
- * shared copy. Unset, every pass reads the mapped words, and work_scale_milli
- * is still read only while the load flag is set. The pulse batch stays at 1 ms.
+ * shared copy. GPUTRONIC_CTRL_CACHE=0 turns the cache off for one run: every
+ * pass reads the mapped words, and work_scale_milli is still read only while
+ * the load flag is set. The pulse batch stays at 1 ms.
  * Tensor-on blocks do not take this cache: a barrier there is not uniform.
  * GPUTRONIC_ICLAMP_SMS sets the integral clamp in SMs for one run. Unset
  * keeps the scaled law. GPUTRONIC_RATE_WIN_US sets the rate window in
@@ -478,8 +479,8 @@ __global__ void gold_persistent_kernel(unsigned long long* sm_counters,
 
     while (true) {
         /* ctrl_cache is a launch argument, so the branch matches across the block.
-         * Off unless GPUTRONIC_CTRL_CACHE=1. Tensor-on blocks keep the per-pass
-         * reads: a barrier there would not be uniform. */
+         * Compiled on. GPUTRONIC_CTRL_CACHE=0 turns it off. Tensor-on blocks keep
+         * the per-pass reads: a barrier there would not be uniform. */
         unsigned int flags;
         int use_cache = ctrl_cache && (blockDim.x == cuda_warps * 32);
         if (use_cache) {
@@ -626,8 +627,8 @@ __global__ void gold_persistent_kernel(unsigned long long* sm_counters,
         }
 
         /* pulse_local is a launch argument, so the branch is the same on every
-         * thread. It stays off unless GPUTRONIC_PULSE_LOCAL=1. Tensor-on blocks
-         * keep the per-pass mapped atomic: a barrier there would not be uniform. */
+         * thread. Compiled on. GPUTRONIC_PULSE_LOCAL=0 turns it off. Tensor-on
+         * blocks keep the per-pass mapped atomic: a barrier there would not be uniform. */
         int use_local = pulse_local && (blockDim.x == cuda_warps * 32);
         /* use_cache is the same on every thread. Off, this is the old mapped
          * read, and only lane 0 takes it. On, lane 0 uses the shared scale. */
@@ -876,10 +877,10 @@ struct GPUtronicHandle {
     unsigned int select_pass_mask;
     unsigned long long select_sm_lo;
     unsigned long long select_sm_hi;
-    /* Test only. GPUTRONIC_PULSE_LOCAL=1 batches the mapped pulse atomic. */
+    /* Compiled on. GPUTRONIC_PULSE_LOCAL=0 turns the mapped pulse batch off. */
     int pulse_local;
-    /* Test only. GPUTRONIC_CTRL_CACHE=1 batches the mapped control-word reads,
-     * including work_scale_milli. ctrl_cache_ns is that period. Default 1 ms.
+    /* Compiled on. GPUTRONIC_CTRL_CACHE=0 turns the mapped control-word cache
+     * off, including work_scale_milli. ctrl_cache_ns is that period. Default 1 ms.
      * The pulse batch stays 1 ms. */
     int ctrl_cache;
     unsigned long long ctrl_cache_ns;
@@ -2519,18 +2520,21 @@ int gputronic_start(GPUtronicHandle* h) {
             }
         }
         {
+            /* Compiled on. Unset or 1 keeps the batch. 0 turns it off for one run. */
             const char* pl = getenv("GPUTRONIC_PULSE_LOCAL");
-            h->pulse_local = (pl && strcmp(pl, "1") == 0) ? 1 : 0;
+            h->pulse_local = (pl && strcmp(pl, "0") == 0) ? 0 : 1;
         }
+        printf("[PULSE] pulse_local=%d\n", h->pulse_local);
         if (h->pulse_local)
             printf("[PULSE] local count: one mapped atomic per block per 1 ms\n");
         h->ctrl_cache_ns = GOLD_PULSE_LOCAL_NS;
         {
+            /* Compiled on. Unset or 1 keeps the cache. 0 turns it off for one run. */
             const char* cc = getenv("GPUTRONIC_CTRL_CACHE");
-            h->ctrl_cache = (cc && strcmp(cc, "1") == 0) ? 1 : 0;
+            h->ctrl_cache = (cc && strcmp(cc, "0") == 0) ? 0 : 1;
         }
         if (h->ctrl_cache) {
-            /* Test only. Default 1 ms. Floor 50 us so a typo cannot hide STOP.
+            /* Default 1 ms. Floor 50 us so a typo cannot hide STOP.
              * The pulse batch period is still GOLD_PULSE_LOCAL_NS. */
             const char* us = getenv("GPUTRONIC_CTRL_CACHE_US");
             long v = 1000;
@@ -2540,7 +2544,10 @@ int gputronic_start(GPUtronicHandle* h) {
                 if (v > 100000) v = 100000;
             }
             h->ctrl_cache_ns = (unsigned long long)v * 1000ULL;
+            printf("[CTRL] ctrl_cache=1 cache_us=%ld\n", v);
             printf("[CTRL] cached control words, including work_scale_milli: leader reads once per %ld us\n", v);
+        } else {
+            printf("[CTRL] ctrl_cache=0\n");
         }
         /* Test only. Unset, the persistent kernel stays on the default stream,
          * as in the tenth-pass binary. GPUTRONIC_GOLD_NONBLOCK=1 launches it
@@ -3874,9 +3881,9 @@ static void usage(const char* argv0) {
     printf("  %s noise [sms] [sec]                         # T10: open loop at fixed SMs, Z noise floor (default 46 30)\n", argv0);
     printf("    test only, off by default: GPUTRONIC_IDLE_QUIET=1\n");
     printf("    GPUTRONIC_ACTIVE_PASSES=0,1,3   GPUTRONIC_ACTIVE_SMS=0-11\n");
-    printf("    GPUTRONIC_PULSE_LOCAL=1\n");
-    printf("    GPUTRONIC_CTRL_CACHE=1\n");
-    printf("    GPUTRONIC_CTRL_CACHE_US=1000   # cache period, only with CTRL_CACHE=1\n");
+    printf("    GPUTRONIC_PULSE_LOCAL=0        # compiled on; 0 turns the pulse batch off\n");
+    printf("    GPUTRONIC_CTRL_CACHE=0         # compiled on; 0 turns the control cache off\n");
+    printf("    GPUTRONIC_CTRL_CACHE_US=1000   # cache period, default 1 ms, floor 50 us\n");
     printf("    GPUTRONIC_RATE_WIN_US=8000     # rate window, us; unset keeps 8 ms\n");
     printf("    GPUTRONIC_KP / KI / KD         # override; unset keeps compiled 1.0 / 1.5 / 0\n");
     printf("    GPUTRONIC_SMOOTH_DB=1          # test only; unset keeps the hard deadband\n");

@@ -642,8 +642,8 @@ Values in force when a run sets nothing. A test switch left unset keeps the comp
 | Sensor hysteresis | 0.02 | `sensor_hysteresis` |
 | Per-SM tally | off | `GPUTRONIC_SM_ACCUM=1` or `GPUTRONIC_SM_ACCUM_SM=<id>`. Not an input to the PI |
 | Working-set filter | off | `GPUTRONIC_ACTIVE_PASSES` or `GPUTRONIC_ACTIVE_SMS`, then bit 4. Both at once selects neither |
-| Local pulse count | off | `GPUTRONIC_PULSE_LOCAL=1`. One mapped add per block per 1 ms |
-| Cached control words | off | `GPUTRONIC_CTRL_CACHE=1`. Period `GPUTRONIC_CTRL_CACHE_US`, default 1 ms, floor 50 µs. The refresh includes `work_scale_milli` |
+| Local pulse count | on | One mapped add per block per 1 ms. `GPUTRONIC_PULSE_LOCAL=0` turns the batch off for one run |
+| Cached control words | on, 1 ms | Period `GPUTRONIC_CTRL_CACHE_US`, default 1 ms, floor 50 µs. The refresh includes `work_scale_milli`. `GPUTRONIC_CTRL_CACHE=0` turns the cache off for one run |
 | Quiet idle | off | `GPUTRONIC_IDLE_QUIET=1`. Idle blocks wait 1 ms between reads |
 | Idle block returns | off | `GPUTRONIC_IDLE_EXIT=1`. The host launches a replacement on a stream from a pool created at start. A spawner thread owns those launches, so the PI tick does not wait. A spawn that has not returned in 50 ms prints `[SPAWN] stuck` |
 | Plant return | off | `GPUTRONIC_PLANT_RETURN=1`. After a plant recalibration, if Z stays off the request in the same direction for 1 s while the integral is on the rail, the controller recalibrates again even when the miss is inside the 0.40 band |
@@ -687,7 +687,7 @@ The test switches in section 4 are arguments of the Gold launch. A normal start 
 
 These are inputs a check can set. A normal run leaves them alone.
 
-- `work_scale_milli`, appended last. The host writes it. 0 or 1000 means no load. With the cache switch off, the kernel reads it only while `GPUTRONIC_FLAG_LOAD` is set. With `GPUTRONIC_CTRL_CACHE=1`, the block leader reads it in the same refresh as the other command words. At S > 1000 a pulsing warp emits one pulse per S/1000 batches (`gold_load_pulse`, or `gold_load_from_scale` when the cache is on). On the independent-FMA body this scale skips pulses and still runs the arithmetic, so it is not a reduction of that work. `GPUTRONIC_WORK_LOAD=1` is the other use of the same word: the round count changes with the scale, and every batch pulses. It stays off unless the run sets it.
+- `work_scale_milli`, appended last. The host writes it. 0 or 1000 means no load. With the cache off (`GPUTRONIC_CTRL_CACHE=0`), the kernel reads it only while `GPUTRONIC_FLAG_LOAD` is set. With the compiled cache on, the block leader reads it in the same refresh as the other command words. At S > 1000 a pulsing warp emits one pulse per S/1000 batches (`gold_load_pulse`, or `gold_load_from_scale` when the cache is on). On the independent-FMA body this scale skips pulses and still runs the arithmetic, so it is not a reduction of that work. `GPUTRONIC_WORK_LOAD=1` is the other use of the same word: the round count changes with the scale, and every batch pulses. It stays off unless the run sets it.
 - `work_count`, a kernel argument, `num_sm * 32` device slots, NULL unless `GPUTRONIC_WORK_COUNTER=1` (`ratio` mode). Per-warp count of finished batches.
 - `GPUTRONIC_INTEGRAL_CLAMP` greater than 0 fixes the clamp for the process. Unset keeps the scaled law.
 - CLI modes `loadstep`, `bursts`, `loadfile`, `ratio`, `fullwidth`, and `noise`. See `gputronic_gold help` and `TEST_SUITE.md`.
