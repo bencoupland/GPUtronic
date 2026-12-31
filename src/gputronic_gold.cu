@@ -26,6 +26,9 @@
  * Run:   ./build/gputronic_gold check | dyno | step | run [sec] [Z] [Kp] [Ki]
  * ============================================================================= */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "gputronic.h"
 #include "gputronic_law.h"
 
@@ -33,6 +36,7 @@
 #include <mma.h>
 #include <math.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -965,6 +969,36 @@ static inline double now_us(void) {
     return (double)ts.tv_sec * 1e6 + (double)ts.tv_nsec / 1000.0;
 }
 
+/* Test only. Unset leaves the control thread on the process affinity mask. */
+static void gold_pin_control_thread(void) {
+    const char* ev = getenv("GPUTRONIC_CTRL_CPU");
+    cpu_set_t set;
+    int cpu;
+    if (!ev || !*ev) {
+        printf("[CTRL] cpu=unpinned\n");
+        return;
+    }
+    cpu = atoi(ev);
+    if (cpu < 0 || cpu >= CPU_SETSIZE) {
+        printf("[WARN] GPUTRONIC_CTRL_CPU=%s is not a CPU index; control thread stays unpinned\n", ev);
+        return;
+    }
+    CPU_ZERO(&set);
+    CPU_SET(cpu, &set);
+    if (pthread_setaffinity_np(pthread_self(), sizeof(set), &set) != 0) {
+        printf("[WARN] GPUTRONIC_CTRL_CPU=%d failed; control thread stays unpinned\n", cpu);
+        return;
+    }
+    printf("[CTRL] cpu=%d\n", cpu);
+}
+
+static void gold_print_stall(double gap_us) {
+    struct timespec rt;
+    clock_gettime(CLOCK_REALTIME, &rt);
+    printf("[STALL] wall=%ld.%03ld gap_us=%.0f\n",
+           (long)rt.tv_sec, rt.tv_nsec / 1000000L, gap_us);
+}
+
 static void on_signal(int sig) {
     (void)sig;
     g_signal_stop = 1;
@@ -1414,6 +1448,7 @@ static void* control_thread(void* arg) {
     /* Control thread [F-12]. Each tick: rate [F-05], Z [F-06, F-07], Kalman [F-08], controller [F-10], write active_sms. */
     GPUtronicHandle* h = (GPUtronicHandle*)arg;
     const float dt_target = h->cfg.control_dt_us * 1e-6f;
+    gold_pin_control_thread();
     double last = now_us();
     double hz_ema = 1.0 / dt_target;
     int tick = 0;
@@ -1504,6 +1539,7 @@ static void* control_thread(void* arg) {
             if (h->gap_tick_us > 0.0) {
                 double tick_gap = t - h->gap_tick_us;
                 if (tick_gap > h->gap_max_tick_us) h->gap_max_tick_us = tick_gap;
+                if (tick_gap > 20000.0) gold_print_stall(tick_gap);
             }
             h->gap_tick_us = t;
             if (h->gap_last_us <= 0.0) h->gap_last_us = t;
