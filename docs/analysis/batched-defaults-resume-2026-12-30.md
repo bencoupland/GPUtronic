@@ -109,4 +109,23 @@ Default b ended at t = 300 s with n = 52. The Gold process ran 300.799 s. Idle-e
 
 Link counts, logged only: default b, before 64,627 replays and 18,591 `AER:` lines, after 17,286 replays with rollover 15 and 20,627 `AER:` lines; idle-exit b, before 17,390 replays and 20,774 `AER:` lines, after 31,782 replays and 22,761 `AER:` lines. Both runs stayed at gen 3 x16.
 
-Across the first two pairs, continuous mean Z sat at 1.4656 to 1.4681 on every hold. Idle-exit did not beat default idle on mean Z. In-band share was higher on idle-exit a and lower on idle-exit b. The third pair has not been run yet.
+Across the first two pairs, continuous mean Z sat at 1.4656 to 1.4681 on every hold. Idle-exit did not beat default idle on mean Z. In-band share was higher on idle-exit a and lower on idle-exit b.
+
+## Step 7: third hold pair
+
+The third pair ran from 20:23:56 to 20:34:41, default idle then idle-exit. Both holds printed `pulse_local=1` and `ctrl_cache=1`. The idle-exit hold printed `[IDLE] exit on`. Both admitted, reached t = 300 s, and printed `Stopped cleanly`. No silence release to 82. No stop rule fired. MPS was not running.
+
+| Hold | `rate_ref` | Continuous mean | In 0.08 band | Count | Rate | Spawns | Spawn median / max | Longest tick | `live_count` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| default c | 45,719,364 | 1.4636 | 62.8% | 54.69 (50–61) | 31,321,307 | 0 | — | 118,086 µs | — |
+| idle-exit c | 45,400,716 | 1.4732 | 75.9% | 54.30 (49–62) | 30,881,329 | 2,339 | 28 / 239 µs | 146,924 µs | 54 |
+
+Default c moved the SM count 7,274 times in the scored window, with 8 silence hold-and-resume pairs. Idle-exit c moved it 4,558 times, with 41 silence pairs. `integral_on_rail` was 0. `plant=0`. Empty windows were 0. No `[SPAWN] stuck` line printed. Counted throughput was 32.84 TFLOP/s on default c and 32.38 TFLOP/s on idle-exit c. `n_ff` was 59.2 and 58.7.
+
+Neither hold is clean by the Pass 49 rule. Default c had four CSV gaps over 20 ms: 55.2 ms at t = 96.815 s, 118.1 ms at t = 164.389 s, 60.8 ms at t = 195.726 s, and 95.3 ms at t = 289.278 s. Idle-exit c had six: 46.7 ms at t = 32.367 s, 92.8 ms at t = 94.707 s, 146.9 ms at t = 94.876 s, 22.4 ms at t = 219.813 s, 69.3 ms at t = 251.108 s, and 65.6 ms at t = 282.237 s. On each gap the count stayed at the held SM count. Z dipped, then the loop continued. The count did not release to 82.
+
+Default c ended at t = 300 s with n = 54. The Gold process ran 300.854 s. Idle-exit c ended at t = 300 s with n = 54. The Gold process ran 300.793 s. Neither hold released to 82 before `Stopped cleanly`.
+
+Link counts, logged only: default c, before 32,178 replays with rollover 16 and 23,352 `AER:` lines, after 50,602 replays with rollover 19 and 25,411 `AER:` lines; idle-exit c, before 50,913 replays with rollover 19 and 25,575 `AER:` lines, after 1,397 replays with rollover 20 and 27,548 `AER:` lines. The pre-run sample before default c read gen 2 x16. Both runs finished at gen 3 x16.
+
+Across the six holds, continuous mean Z was 1.4665, 1.4667, and 1.4636 on default idle, and 1.4681, 1.4656, and 1.4732 on idle-exit. In-band share was 68.4%, 71.4%, and 62.8% on default idle, and 75.9%, 68.8%, and 75.9% on idle-exit. Idle-exit was closer to 1.5 on two of the three pairs, and higher in band on two of the three pairs. Every hold had at least one control-tick stall over 20 ms. The load steps have not been run yet.
