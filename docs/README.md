@@ -2,7 +2,7 @@
 
 | File / dir | Notes |
 |------------|--------|
-| `GPUtronic-GOLD-1.0-FUNCTION-FRAME.md` | Function list. Matches `main` (`58006aa`): Kp 1.0, Ki 1.5, integral clamp 20% of the launch, slew 1 SM / 4 ms, opposing-sign integral unwind k = 3, Gold pulse batch and 1 ms control cache on, wall-clock `[STALL]` line and `GPUTRONIC_CTRL_CPU=<n>` pin test switch, smooth deadband off unless set. |
+| `GPUtronic-GOLD-1.0-FUNCTION-FRAME.md` | Function list. Matches `main` (`e6df5fb`): Kp 1.0, Ki 1.5, integral clamp 20% of the launch, slew 1 SM / 4 ms, opposing-sign integral unwind k = 3, Gold pulse batch and 1 ms control cache on, dual-clock `[STALL]` line and `[CLOCK]` stamps, and `GPUTRONIC_CTRL_CPU=<n>` pin test switch that warns on a bad value, smooth deadband off unless set. |
 | `GOLD-1.0.0-release-post.md` | Launch note |
 | `GOLD-1.0.0-x-thread.md` | X thread draft |
 | `GPUtronic-essay.md` | Project philosophy essay |
