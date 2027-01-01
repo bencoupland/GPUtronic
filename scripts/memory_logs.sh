@@ -88,6 +88,8 @@ restore_results() {
 }
 
 mkdir -p "$SHM/results" "$SHM/monitor"
+# Keep this script's own stdout and stderr on tmpfs for the run.
+exec > >(tee "$SHM/monitor/${NAME}-memory-logs.txt") 2>&1
 mv "$WORKTREE/results" "$SAVED"
 ln -s "$SHM/results" "$WORKTREE/results"
 
