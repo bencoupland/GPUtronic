@@ -104,6 +104,7 @@ host-check: $(BUILD_DIR)/gputronic_law.o tests/test_gputronic_law.c include/gput
 	$(HOSTCC) $(HOSTCFLAGS) -o $(BUILD_DIR)/test_gputronic_law tests/test_gputronic_law.c $(BUILD_DIR)/gputronic_law.o -lm
 	./$(BUILD_DIR)/test_gputronic_law
 	python3 tests/test_beat_trace.py
+	python3 tests/test_memory_logs.py
 
 dyno: gold
 	./$(BUILD_DIR)/gputronic_gold dyno

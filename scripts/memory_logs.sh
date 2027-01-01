@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Run one GPU command with every run output on tmpfs, then copy that output
+# to the record-keeping drive and verify the copy.
+#
+# The working directory and the build stay in WORKTREE. For the run,
+# WORKTREE/results is pointed at a fresh directory under /dev/shm, so the
+# binaries keep writing the relative path results/ and the bytes land in
+# memory. Monitor output goes to the same tmpfs directory. The tracked
+# files that were in results/ are moved aside and put back after the run.
+#
+# Usage:
+#   scripts/memory_logs.sh NAME LIMIT_S WORKTREE ARCHIVE_DIR -- command...
+#   scripts/memory_logs.sh --no-monitor NAME LIMIT_S WORKTREE ARCHIVE_DIR -- command...
+#
+# --no-monitor is for the host self-test. A campaign run uses the monitor.
+#
+# Margin: the run does not start unless MemAvailable and free space on
+# /dev/shm are each at least 4 GiB. One full-pipe hold writes about 700 MB.
+# 4 GiB covers that hold, the monitor logs, and a second run's worth of room.
+#
+# If the copy or the checksum fails, the tmpfs files stay, results/ is put
+# back, and the script exits 3.
+
+set -u
+
+MONITOR=1
+if [ "${1:-}" = "--no-monitor" ]; then
+  MONITOR=0
+  shift
+fi
+
+NAME=${1:-}
+LIMIT=${2:-}
+WORKTREE=${3:-}
+ARCHIVE=${4:-}
+shift 4 || true
+if [ "${1:-}" = "--" ]; then
+  shift
+fi
+if [ -z "$NAME" ] || [ -z "$LIMIT" ] || [ -z "$WORKTREE" ] || [ -z "$ARCHIVE" ] || [ "$#" -lt 1 ]; then
+  echo "usage: $0 [--no-monitor] NAME LIMIT_S WORKTREE ARCHIVE_DIR -- command..." >&2
+  exit 1
+fi
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+MARGIN_KB=${MEMORY_LOG_MARGIN_KB:-4194304}
+SHM_ROOT=${MEMORY_LOG_SHM:-/dev/shm/gputronic-memory-logs}
+SHM="$SHM_ROOT/$NAME"
+SAVED="$WORKTREE/results.memlog-saved"
+
+mem_kb=$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)
+shm_kb=$(df -Pk /dev/shm | awk 'NR==2 {print $4}')
+mkdir -p "$ARCHIVE"
+{
+  echo "name=$NAME"
+  echo "mem_available_kb=$mem_kb"
+  echo "shm_avail_kb=$shm_kb"
+  echo "margin_kb=$MARGIN_KB"
+  echo "worktree=$WORKTREE"
+  echo "shm=$SHM"
+} > "$ARCHIVE/${NAME}-space-before.txt"
+
+if [ "$mem_kb" -lt "$MARGIN_KB" ] || [ "$shm_kb" -lt "$MARGIN_KB" ]; then
+  echo "MEMORY_LOG_STOP $NAME mem_available_kb=$mem_kb shm_avail_kb=$shm_kb margin_kb=$MARGIN_KB" >&2
+  exit 2
+fi
+
+if [ -e "$SHM" ]; then
+  echo "MEMORY_LOG_STOP $NAME tmpfs directory already exists: $SHM" >&2
+  exit 2
+fi
+if [ -e "$SAVED" ] || [ -L "$WORKTREE/results" ]; then
+  echo "MEMORY_LOG_STOP $NAME results/ is already redirected" >&2
+  exit 2
+fi
+if [ ! -d "$WORKTREE/results" ]; then
+  echo "MEMORY_LOG_STOP $NAME missing $WORKTREE/results" >&2
+  exit 2
+fi
+
+restore_results() {
+  if [ -L "$WORKTREE/results" ]; then
+    rm "$WORKTREE/results"
+  fi
+  if [ -d "$SAVED" ] && [ ! -e "$WORKTREE/results" ]; then
+    mv "$SAVED" "$WORKTREE/results"
+  fi
+}
+
+mkdir -p "$SHM/results" "$SHM/monitor"
+mv "$WORKTREE/results" "$SAVED"
+ln -s "$SHM/results" "$WORKTREE/results"
+
+rc=0
+if [ "$MONITOR" -eq 1 ]; then
+  (
+    cd "$WORKTREE" || exit 1
+    "$ROOT/scripts/campaign_monitor.sh" run "$NAME" "$LIMIT" "$SHM/monitor" -- "$@"
+  )
+  rc=$?
+else
+  (
+    cd "$WORKTREE" || exit 1
+    timeout --signal=TERM --kill-after=8 "$LIMIT" "$@"
+  ) > "$SHM/monitor/${NAME}.wrapper.txt" 2>&1
+  rc=$?
+fi
+
+# Put the on-disk results directory back before the copy, so a failed copy
+# does not leave the worktree pointed at tmpfs. The tmpfs files stay until
+# the copy is verified.
+restore_results
+
+DEST="$ARCHIVE/$NAME"
+rm -rf "$DEST"
+mkdir -p "$DEST"
+if ! cp -a "$SHM/." "$DEST/"; then
+  echo "MEMORY_LOG_STOP $NAME copy failed; tmpfs kept at $SHM" >&2
+  exit 3
+fi
+
+if ! python3 - "$SHM" "$DEST" "$ARCHIVE/${NAME}-sha256.txt" <<'PY'
+import hashlib, os, sys
+src, dst, report = sys.argv[1], sys.argv[2], sys.argv[3]
+def walk(root):
+    out = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        for name in sorted(filenames):
+            path = os.path.join(dirpath, name)
+            rel = os.path.relpath(path, root)
+            h = hashlib.sha256()
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    h.update(chunk)
+            out[rel] = (os.path.getsize(path), h.hexdigest())
+    return out
+left, right = walk(src), walk(dst)
+lines = []
+ok = left.keys() == right.keys()
+for rel in sorted(set(left) | set(right)):
+    a, b = left.get(rel), right.get(rel)
+    if a != b:
+        ok = False
+        lines.append(f"MISMATCH {rel} src={a} dst={b}")
+    else:
+        lines.append(f"OK {a[0]} {a[1]} {rel}")
+with open(report, "w") as f:
+    f.write("\n".join(lines) + "\n")
+    f.write("VERIFY_PASS\n" if ok else "VERIFY_FAIL\n")
+sys.exit(0 if ok else 1)
+PY
+then
+  echo "MEMORY_LOG_STOP $NAME checksum failed; tmpfs kept at $SHM" >&2
+  exit 3
+fi
+
+rm -rf "$SHM"
+echo "MEMORY_LOG_OK $NAME rc=$rc archive=$DEST"
+exit "$rc"
