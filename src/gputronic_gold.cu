@@ -38,6 +38,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -969,34 +970,64 @@ static inline double now_us(void) {
     return (double)ts.tv_sec * 1e6 + (double)ts.tv_nsec / 1000.0;
 }
 
-/* Test only. Unset leaves the control thread on the process affinity mask. */
+/* Wall clock for the journal, monotonic for tick gaps. offset_s = realtime - monotonic. */
+static void gold_print_clock(const char* when) {
+    struct timespec rt, mt;
+    double wall, mono;
+    clock_gettime(CLOCK_REALTIME, &rt);
+    clock_gettime(CLOCK_MONOTONIC, &mt);
+    wall = (double)rt.tv_sec + (double)rt.tv_nsec * 1e-9;
+    mono = (double)mt.tv_sec + (double)mt.tv_nsec * 1e-9;
+    printf("[CLOCK] when=%s realtime=%.6f monotonic=%.6f offset_s=%.6f\n",
+           when, wall, mono, wall - mono);
+}
+
+/* Test only. Unset leaves the control thread on the process affinity mask.
+ * A value that is not a whole CPU index prints [WARN] and stays unpinned. */
 static void gold_pin_control_thread(void) {
     const char* ev = getenv("GPUTRONIC_CTRL_CPU");
+    const char* p;
+    char* end = NULL;
     cpu_set_t set;
-    int cpu;
+    long cpu;
     if (!ev || !*ev) {
         printf("[CTRL] cpu=unpinned\n");
         return;
     }
-    cpu = atoi(ev);
-    if (cpu < 0 || cpu >= CPU_SETSIZE) {
+    p = ev;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '+') p++;
+    if (*p < '0' || *p > '9') {
+        printf("[WARN] GPUTRONIC_CTRL_CPU=%s is not a CPU index; control thread stays unpinned\n", ev);
+        return;
+    }
+    errno = 0;
+    cpu = strtol(ev, &end, 10);
+    if (errno == ERANGE || end == ev) {
+        printf("[WARN] GPUTRONIC_CTRL_CPU=%s is not a CPU index; control thread stays unpinned\n", ev);
+        return;
+    }
+    while (*end == ' ' || *end == '\t') end++;
+    if (*end != '\0' || cpu < 0 || cpu >= CPU_SETSIZE) {
         printf("[WARN] GPUTRONIC_CTRL_CPU=%s is not a CPU index; control thread stays unpinned\n", ev);
         return;
     }
     CPU_ZERO(&set);
-    CPU_SET(cpu, &set);
+    CPU_SET((int)cpu, &set);
     if (pthread_setaffinity_np(pthread_self(), sizeof(set), &set) != 0) {
-        printf("[WARN] GPUTRONIC_CTRL_CPU=%d failed; control thread stays unpinned\n", cpu);
+        printf("[WARN] GPUTRONIC_CTRL_CPU=%ld failed; control thread stays unpinned\n", cpu);
         return;
     }
-    printf("[CTRL] cpu=%d\n", cpu);
+    printf("[CTRL] cpu=%ld\n", cpu);
 }
 
 static void gold_print_stall(double gap_us) {
-    struct timespec rt;
+    struct timespec rt, mt;
     clock_gettime(CLOCK_REALTIME, &rt);
-    printf("[STALL] wall=%ld.%03ld gap_us=%.0f\n",
-           (long)rt.tv_sec, rt.tv_nsec / 1000000L, gap_us);
+    clock_gettime(CLOCK_MONOTONIC, &mt);
+    printf("[STALL] wall=%ld.%03ld mono=%ld.%03ld gap_us=%.0f\n",
+           (long)rt.tv_sec, rt.tv_nsec / 1000000L,
+           (long)mt.tv_sec, mt.tv_nsec / 1000000L, gap_us);
 }
 
 static void on_signal(int sig) {
@@ -1449,6 +1480,7 @@ static void* control_thread(void* arg) {
     GPUtronicHandle* h = (GPUtronicHandle*)arg;
     const float dt_target = h->cfg.control_dt_us * 1e-6f;
     gold_pin_control_thread();
+    gold_print_clock("start");
     double last = now_us();
     double hz_ema = 1.0 / dt_target;
     int tick = 0;
@@ -2756,6 +2788,7 @@ void gputronic_stop(GPUtronicHandle* h) {
                (long long)h->csv_rows, h->admitted, h->silence_state);
     }
     h->started = 0;
+    gold_print_clock("stop");
     printf("[GPUtronic Gold] Stopped cleanly.\n");
 }
 
@@ -3931,6 +3964,7 @@ static void usage(const char* argv0) {
     printf("    GPUTRONIC_TARGET_Z=<z>         # loadfile/loadstep only; unset keeps 1.0\n");
     printf("    GPUTRONIC_IDLE_EXIT=1          # idle block returns; host launches the rest\n");
     printf("    GPUTRONIC_PLANT_RETURN=1       # test: recalibrate a stranded reference after a plant change\n");
+    printf("    GPUTRONIC_CTRL_CPU=<n>         # test only; pin the control thread; a bad value warns and stays unpinned\n");
     printf("    GPUTRONIC_RELAUNCH=1           # new grid at the commanded count\n");
     printf("    GPUTRONIC_RELAUNCH_HOLD_US=5000\n");
     printf("    GPUTRONIC_PEAK_REPS / GPUTRONIC_PEAK_CHAINS / GPUTRONIC_THREADS\n");
