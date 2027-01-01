@@ -44,6 +44,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/syscall.h>
 
 static_assert(GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC == GPUTRONIC_LAW_INTEGRAL_SMS_FRAC,
               "integral fraction");
@@ -1030,6 +1031,21 @@ static void gold_print_stall(double gap_us) {
            (long)mt.tv_sec, mt.tv_nsec / 1000000L, gap_us);
 }
 
+/* Test only. Unset or 0 leaves the start print unchanged.
+ * Exact 1 prints the control-thread tid so a host tracer can follow it.
+ * Any other set value prints [WARN] and stays off. */
+static void gold_print_beat_tid(void) {
+    const char* ev = getenv("GPUTRONIC_BEAT_TRACE");
+    if (!ev || !*ev || (ev[0] == '0' && ev[1] == '\0'))
+        return;
+    if (!(ev[0] == '1' && ev[1] == '\0')) {
+        printf("[WARN] GPUTRONIC_BEAT_TRACE=%s ignored; beat trace stays off\n", ev);
+        return;
+    }
+    printf("[BEAT] tid=%ld pid=%d\n", (long)syscall(SYS_gettid), (int)getpid());
+    fflush(stdout);
+}
+
 static void on_signal(int sig) {
     (void)sig;
     g_signal_stop = 1;
@@ -1481,6 +1497,7 @@ static void* control_thread(void* arg) {
     const float dt_target = h->cfg.control_dt_us * 1e-6f;
     gold_pin_control_thread();
     gold_print_clock("start");
+    gold_print_beat_tid();
     double last = now_us();
     double hz_ema = 1.0 / dt_target;
     int tick = 0;
