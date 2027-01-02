@@ -75,9 +75,14 @@ typedef struct {
     const char* label;
     float n_ff;
     float sms_per_u;
+    /* 0: interpolate Z to target_z, the compiled path.
+     * 1: interpolate the measured rates to rate_ref / target_z.
+     * sms_per_u stays the Z slope of the segment that brackets target_z. */
+    int cal_rate;
 } GPUtronicLawFit;
 
-/* Prints the same [CAL] lines gold_fit_table printed. Writes n_ff and sms_per_u. */
+/* Prints the same [CAL] lines gold_fit_table printed. Writes n_ff and sms_per_u.
+ * cal_rate 0 keeps the compiled Z interpolation. */
 void gputronic_law_fit_table(GPUtronicLawFit* f);
 
 typedef struct {

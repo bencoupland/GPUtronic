@@ -58,6 +58,10 @@ def main() -> int:
         if "VERIFY_PASS" not in report:
             print("memory-logs self-test FAIL checksum")
             return 1
+        summary = (archive / "campaign-summary.tsv").read_text()
+        if "probe" not in summary or "command" not in summary.splitlines()[0]:
+            print("memory-logs self-test FAIL summary")
+            return 1
     print("memory-logs self-test PASS")
     return 0
 

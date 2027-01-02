@@ -568,6 +568,111 @@ static void test_fit_table(void) {
     expect_bits("fit spu", f.sms_per_u, 0x42240000u); /* 41 */
 }
 
+static void fit_quiet(GPUtronicLawFit* f) {
+    fflush(stdout);
+    int saved = dup(1);
+    FILE* nul = freopen("/dev/null", "w", stdout);
+    (void)nul;
+    gputronic_law_fit_table(f);
+    fflush(stdout);
+    dup2(saved, 1);
+    close(saved);
+}
+
+static float z_fit_n(double rate_ref, float target_z, const int* ns, const double* rates, int m) {
+    float zs[8];
+    zs[0] = 1.0f;
+    for (int i = 1; i < m; i++) zs[i] = (float)(rate_ref / rates[i]);
+    for (int i = 0; i + 1 < m; i++) {
+        float za = zs[i], zb = zs[i + 1];
+        if ((target_z >= za && target_z <= zb) || (target_z <= za && target_z >= zb)) {
+            float span = zb - za;
+            float frac = (fabsf(span) > 1e-6f) ? (target_z - za) / span : 0.0f;
+            return (float)ns[i] + frac * (float)(ns[i + 1] - ns[i]);
+        }
+    }
+    return (target_z <= zs[0]) ? (float)ns[0] : (float)ns[m - 1];
+}
+
+static float rate_fit_n(double rate_ref, float target_z, const int* ns, const double* rates, int m) {
+    double target = rate_ref / (double)target_z;
+    for (int i = 0; i + 1 < m; i++) {
+        double ra = rates[i], rb = rates[i + 1];
+        if ((target >= ra && target <= rb) || (target <= ra && target >= rb)) {
+            double span = rb - ra;
+            double frac = (fabs(span) > 1e-6) ? (target - ra) / span : 0.0;
+            return (float)ns[i] + (float)frac * (float)(ns[i + 1] - ns[i]);
+        }
+    }
+    return (target >= rates[0]) ? (float)ns[0] : (float)ns[m - 1];
+}
+
+static void check_saved_table(const char* name, double rate_ref, const double* probe_rates) {
+    int probe_n[4] = {61, 41, 20, 2};
+    int ns[5] = {82, 61, 41, 20, 2};
+    double rates[5] = {rate_ref, probe_rates[0], probe_rates[1], probe_rates[2], probe_rates[3]};
+    GPUtronicLawFit f;
+    memset(&f, 0, sizeof f);
+    f.num_sm = 82;
+    f.target_z = 1.5f;
+    f.n_probe = 4;
+    f.probe_n = probe_n;
+    f.rates = probe_rates;
+    f.rate_ref = rate_ref;
+    f.label = name;
+    f.cal_rate = 0;
+    fit_quiet(&f);
+    float want_z = z_fit_n(rate_ref, 1.5f, ns, rates, 5);
+    float spu = f.sms_per_u;
+    if (fabsf(f.n_ff - want_z) > 1e-4f) {
+        fprintf(stderr, "FAIL %s default n_ff got %.4f want %.4f\n", name, f.n_ff, want_z);
+        g_fail++;
+    }
+    f.cal_rate = 1;
+    f.n_ff = 0.0f;
+    f.sms_per_u = 0.0f;
+    fit_quiet(&f);
+    float want_r = rate_fit_n(rate_ref, 1.5f, ns, rates, 5);
+    if (fabsf(f.n_ff - want_r) > 1e-4f) {
+        fprintf(stderr, "FAIL %s cal_rate n_ff got %.4f want %.4f\n", name, f.n_ff, want_r);
+        g_fail++;
+    }
+    if (fabsf(f.sms_per_u - spu) > 1e-4f) {
+        fprintf(stderr, "FAIL %s slope changed %.4f -> %.4f\n", name, spu, f.sms_per_u);
+        g_fail++;
+    }
+    if (!(want_r < want_z - 0.2f)) {
+        fprintf(stderr, "FAIL %s rate fit did not sit below the Z fit: %.4f vs %.4f\n",
+                name, want_r, want_z);
+        g_fail++;
+    }
+}
+
+static void test_fit_saved_tables(void) {
+    /* Pass 55 holds, closed-loop rate_ref and the four probe rates. */
+    const double p55_off1[] = {36189538.5, 25173035.2, 12293646.3, 1198120.0};
+    const double p55_on1[] = {35571208.0, 24039400.7, 11488458.1, 1143643.4};
+    const double p55_off2[] = {36976197.4, 24911274.5, 11991092.9, 1220129.8};
+    const double p55_on2[] = {32481475.0, 23899205.4, 11500319.4, 1143326.8};
+    const double p55_on3[] = {34756457.7, 23449778.7, 11699173.7, 1147677.4};
+    const double p55_off3[] = {36228226.0, 24871485.6, 12264615.9, 1228931.1};
+    /* Pass 54 holds. */
+    const double p54_a1[] = {34164971.6, 23722128.7, 11579032.4, 1114389.3};
+    const double p54_b1[] = {34573519.1, 23114245.8, 11276277.0, 1161197.4};
+    const double p54_b2[] = {36983030.8, 25175579.9, 12301383.0, 1218417.1};
+    const double p54_a2[] = {36975186.0, 24948068.4, 11946256.3, 1222003.8};
+    check_saved_table("p55-off1", 49498080.0, p55_off1);
+    check_saved_table("p55-on1", 46518584.0, p55_on1);
+    check_saved_table("p55-off2", 49090424.0, p55_off2);
+    check_saved_table("p55-on2", 46955196.0, p55_on2);
+    check_saved_table("p55-on3", 46966036.0, p55_on3);
+    check_saved_table("p55-off3", 49498456.0, p55_off3);
+    check_saved_table("p54-a1", 46348188.0, p54_a1);
+    check_saved_table("p54-b1", 45751516.0, p54_b1);
+    check_saved_table("p54-b2", 49226136.0, p54_b2);
+    check_saved_table("p54-a2", 49467820.0, p54_a2);
+}
+
 int main(void) {
     test_deadband_holds();
     test_smooth_deadband_p();
@@ -586,6 +691,7 @@ int main(void) {
     test_plant_return();
     test_admit_slope_and_side();
     test_fit_table();
+    test_fit_saved_tables();
     if (g_fail) {
         fprintf(stderr, "host-check FAIL %d\n", g_fail);
         return 1;

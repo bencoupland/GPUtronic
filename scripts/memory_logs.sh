@@ -228,5 +228,106 @@ then
 fi
 
 rm -rf "$SHM"
+
+# One summary row per finished run, kept with the archives.
+python3 - "$NAME" "$ARCHIVE" "$DEST" "$rc" "$@" <<'PY'
+import os, sys
+name, archive, dest, rc = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+cmd = sys.argv[5:]
+summary = os.path.join(archive, "campaign-summary.tsv")
+header = [
+    "name", "rc", "command", "switches", "rate_ref",
+    "display_before", "display_after", "idle_link_before", "idle_link_after",
+    "aer_before", "aer_after", "temp_before", "temp_after", "temp_peak",
+    "load_samples", "governor",
+]
+
+def field(line, key):
+    token = key + "="
+    for part in line.split():
+        if part.startswith(token):
+            return part[len(token):]
+    return "na"
+
+def snapshot(label):
+    path = os.path.join(dest, "monitor", "link-counts.log")
+    if not os.path.isfile(path):
+        return {}
+    got = {}
+    with open(path) as f:
+        for line in f:
+            if f"label={label}" in line:
+                got = {
+                    "display": field(line, "display"),
+                    "link": field(line, "gen") + "x" + field(line, "width"),
+                    "aer": field(line, "aer"),
+                    "temp": field(line, "temp"),
+                    "governor": field(line, "governor"),
+                }
+    return got
+
+rate_ref = "na"
+wrapper = os.path.join(dest, "monitor", name + ".wrapper.txt")
+if os.path.isfile(wrapper):
+    with open(wrapper, errors="replace") as f:
+        for line in f:
+            if "rate_ref=" in line and "[CAL]" in line:
+                rate_ref = line.split("rate_ref=", 1)[1].split()[0]
+                break
+
+before = snapshot("before-" + name)
+after = snapshot("after-" + name)
+peak = "na"
+samples = []
+link = os.path.join(dest, "monitor", name + "-link-10s.log")
+if os.path.isfile(link):
+    rows = []
+    with open(link) as f:
+        for line in f:
+            parts = line.split()
+            # clocks line is three tokens, then the csv sample
+            if len(parts) < 4:
+                continue
+            sample = " ".join(parts[3:])
+            rows.append(sample)
+            temp = sample.split(",")[0].strip()
+            if temp.isdigit():
+                peak = temp if peak == "na" else str(max(int(peak), int(temp)))
+    if rows:
+        picks = [rows[0]]
+        if len(rows) > 2:
+            picks.append(rows[len(rows) // 2])
+        if len(rows) > 1:
+            picks.append(rows[-1])
+        samples = picks
+
+switches = []
+for key in sorted(os.environ):
+    if key.startswith("GPUTRONIC_"):
+        switches.append(key + "=" + os.environ[key])
+gov = before.get("governor") or after.get("governor") or "na"
+if gov == "na":
+    try:
+        gov = open("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").read().strip()
+    except OSError:
+        gov = "na"
+
+row = [
+    name, rc, " ".join(cmd), ";".join(switches) if switches else "none", rate_ref,
+    before.get("display", "na"), after.get("display", "na"),
+    before.get("link", "na"), after.get("link", "na"),
+    before.get("aer", "na"), after.get("aer", "na"),
+    before.get("temp", "na"), after.get("temp", "na"), peak,
+    " | ".join(samples) if samples else "na",
+    gov,
+]
+new = not os.path.exists(summary)
+with open(summary, "a") as f:
+    if new:
+        f.write("\t".join(header) + "\n")
+    f.write("\t".join(row) + "\n")
+print("SUMMARY_ROW", name, summary)
+PY
+
 echo "MEMORY_LOG_OK $NAME rc=$rc archive=$DEST"
 exit "$rc"

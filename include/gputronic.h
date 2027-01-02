@@ -52,7 +52,10 @@ extern "C" {
  * an SM slew of 1 SM per 4 ms, and opposing-sign integral unwind k = 3.
  * GPUTRONIC_SLEW_SMS=0 or GPUTRONIC_SLEW_MS=0 turns the slew limiter off
  * for one run. GPUTRONIC_I_UNWIND=0 or 1 turns the unwind off.
- * Any other set GPUTRONIC_I_UNWIND value prints a [WARN] line and stays on 3. */
+ * Any other set GPUTRONIC_I_UNWIND value prints a [WARN] line and stays on 3.
+ * GPUTRONIC_CAL_RATE=1 is a test switch. It picks n_ff by interpolating the
+ * calibration rates to rate_ref / target_z. Unset keeps the Z interpolation.
+ * Any other set value prints a [WARN] line and stays on the Z fit. */
 #define GPUTRONIC_GOLD_TARGET_Z 1.0f
 #define GPUTRONIC_GOLD_KP 1.0f
 #define GPUTRONIC_GOLD_KI 1.5f

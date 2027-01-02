@@ -10,7 +10,8 @@
 #     while the control loop is not running.
 #   During the run:
 #     temperature every 1 s, through scripts/gpu_guard.sh.
-#     link speed, width, and display_active every 10 s, query-gpu only.
+#     link speed, width, display_active, graphics and memory clocks,
+#     P-state, and power every 10 s, query-gpu only.
 #     no journal scan and no full nvidia-smi dump.
 #   After the run:
 #     the kernel journal for the run window is written out, so AER and
@@ -104,6 +105,11 @@ fault_snapshot() {
   gen=$(smi_query pcie.link.gen.current)
   width=$(smi_query pcie.link.width.current)
   display=$(smi_query display_active)
+  gfx=$(smi_query clocks.current.graphics)
+  memclk=$(smi_query clocks.current.memory)
+  pstate=$(smi_query pstate)
+  power=$(smi_query power.draw)
+  governor=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo na)
   replay=$(nvidia-smi -q 2>/dev/null | awk '/Replays Since Reset/{print $NF; exit}')
   roll=$(nvidia-smi -q 2>/dev/null | awk '/Replay Number Rollovers/{print $NF; exit}')
   aer=$(count_journal "AER:")
@@ -112,8 +118,9 @@ fault_snapshot() {
   uncorr=$(count_journal "Uncorrectable")
   hb=$(count_journal "Heartbeat timed out")
   err=$(printf '%s\n' "$smi" | grep -c "ERR!" || true)
-  printf '%s label=%s temp=%s gen=%s width=%s display=%s replay=%s roll=%s aer=%s xid=%s cmpltto=%s uncorr=%s heartbeat=%s errbang=%s %s\n' \
+  printf '%s label=%s temp=%s gen=%s width=%s display=%s gfx_mhz=%s mem_mhz=%s pstate=%s power_w=%s governor=%s replay=%s roll=%s aer=%s xid=%s cmpltto=%s uncorr=%s heartbeat=%s errbang=%s %s\n' \
     "$(date -Iseconds)" "$label" "${temp:-unreadable}" "${gen:-na}" "${width:-na}" "${display:-na}" \
+    "${gfx:-na}" "${memclk:-na}" "${pstate:-na}" "${power:-na}" "${governor:-na}" \
     "${replay:-na}" "${roll:-na}" "$aer" "$xid" "$cmpl" "$uncorr" "$hb" "$err" "$(clocks_line)" | tee -a "$snap"
   if [ -n "$hits" ]; then
     echo "FAULT_STOP $(date -Iseconds) $label" | tee -a "$logdir/STOPPED.txt"
@@ -187,7 +194,7 @@ run_monitored() {
   local link_pid="" temp_pid="" pid rc=0 wrc=0
   (
     while true; do
-      sample=$(nvidia-smi --query-gpu=temperature.gpu,pcie.link.gen.current,pcie.link.width.current,display_active --format=csv,noheader,nounits 2>/dev/null || echo unreadable)
+      sample=$(nvidia-smi --query-gpu=temperature.gpu,pcie.link.gen.current,pcie.link.width.current,display_active,clocks.current.graphics,clocks.current.memory,pstate,power.draw --format=csv,noheader,nounits 2>/dev/null || echo unreadable)
       printf '%s %s\n' "$(clocks_line)" "$sample" >> "$linklog"
       note "$events" "link_sample $sample"
       sleep "$LINK_S"

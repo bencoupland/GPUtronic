@@ -209,6 +209,10 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
  * is slewing, the integral still updates unless the floor or the launch is
  * saturated in the error's direction. Silence release and a plant-change
  * recalibration still set the count directly.
+ * GPUTRONIC_CAL_RATE=1 picks the starting SM count by interpolating the
+ * calibration rates to rate_ref / target_z. Unset keeps the Z interpolation.
+ * The slope sms_per_u stays the compiled Z slope. Any other set value
+ * prints a [WARN] line and stays on the Z fit.
  * The 0.70/0.30 mix stays. GPUTRONIC_OPEN_SCHED is a host test, off by
  * default. fullwidth and noise then read a loadfile-format schedule
  * (t_ms scale, optional active_sms). Unset keeps scale 1.0 and the launch
@@ -1157,12 +1161,27 @@ static void kalman_update(GPUtronicHandle* h, float z_meas, float dt) {
     h->P[1][1] = k.P[1][1];
 }
 
+/* Test only. Unset or 0 keeps the compiled Z interpolation.
+ * Exact 1 picks n_ff from the calibration rates. Any other set value
+ * prints [WARN] and stays off. */
+static int gold_cal_rate_on(void) {
+    const char* ev = getenv("GPUTRONIC_CAL_RATE");
+    if (!ev || !*ev || (ev[0] == '0' && ev[1] == '\0'))
+        return 0;
+    if (ev[0] == '1' && ev[1] == '\0')
+        return 1;
+    printf("[WARN] GPUTRONIC_CAL_RATE=%s ignored; calibration stays on the Z fit\n", ev);
+    return 0;
+}
+
 /* Calibration table: rate vs SM count gives the starting count and local slope at target_z [F-09].
  * Points are (n, Z(n) = rate_ref / rate(n)), n descending. Interpolate to
  * target_z; sms_per_u = 1 / |dZ/dn| on the bracketing segment, so u is in Z
  * units. Expectation from the committed dyno CSVs (sanity only, not used):
  * Z(n) is concave in n on the episode plant (flat above ~42 SMs), close to
- * 1/n-shaped on gold/transfer, so a single half-width point mis-scales it. */
+ * 1/n-shaped on gold/transfer, so a single half-width point mis-scales it.
+ * GPUTRONIC_CAL_RATE=1 interpolates the rates to rate_ref / target_z instead.
+ * The slope stays the compiled Z slope. */
 static void gold_fit_table(GPUtronicHandle* h, const char* label, double rate_ref,
                            const double* rates, float* n_ff_out, float* spu_out) {
     GPUtronicLawFit f;
@@ -1175,6 +1194,7 @@ static void gold_fit_table(GPUtronicHandle* h, const char* label, double rate_re
     f.label = label;
     f.n_ff = 0.0f;
     f.sms_per_u = 0.0f;
+    f.cal_rate = gold_cal_rate_on();
     gputronic_law_fit_table(&f);
     *n_ff_out = f.n_ff;
     *spu_out = f.sms_per_u;
@@ -3954,7 +3974,7 @@ static int mode_ratio(int hold_s, const char* list) {
 static void usage(const char* argv0) {
     printf("GPUtronic Gold %s\n\n", GPUTRONIC_VERSION_STRING);
     printf("Usage:\n");
-    printf("  %s                 # 30s closed-loop free-run (Gold defaults)\n", argv0);
+    printf("  %s                 # print this usage and exit; a run needs a command\n", argv0);
     printf("  %s run [sec] [Z] [Kp] [Ki]\n", argv0);
     printf("  %s dyno            # open-loop working-SM sweep + R²\n", argv0);
     printf("  %s step            # open-loop SM-count step response\n", argv0);
@@ -3973,6 +3993,7 @@ static void usage(const char* argv0) {
     printf("    GPUTRONIC_RATE_WIN_US=8000     # rate window, us; unset keeps 8 ms\n");
     printf("    GPUTRONIC_KP / KI / KD         # override; unset keeps compiled 1.0 / 1.5 / 0\n");
     printf("    GPUTRONIC_SMOOTH_DB=1          # test only; unset keeps the hard deadband\n");
+    printf("    GPUTRONIC_CAL_RATE=1           # test only; pick n_ff from rate; unset keeps the Z fit\n");
     printf("    GPUTRONIC_I_UNWIND=<k>         # override; unset keeps 3; 0 or 1 turns unwind off\n");
     printf("                                   # any other set value warns and stays on 3\n");
     printf("    GPUTRONIC_SLEW_SMS / SLEW_MS   # override; unset keeps 1 SM / 4 ms; 0 turns slew off\n");
@@ -4003,7 +4024,11 @@ static void usage(const char* argv0) {
 
 #ifndef GPUTRONIC_NO_MAIN
 int main(int argc, char** argv) {
-    const char* mode = (argc >= 2) ? argv[1] : "run";
+    if (argc < 2) {
+        usage(argv[0]);
+        return 1;
+    }
+    const char* mode = argv[1];
 
     if (strcmp(mode, "-h") == 0 || strcmp(mode, "--help") == 0 || strcmp(mode, "help") == 0) {
         usage(argv[0]);
@@ -4090,7 +4115,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    /* run [sec] [Z] [Kp] [Ki]  OR bare defaults when mode omitted */
+    /* run [sec] [Z] [Kp] [Ki]. A bare number of seconds still starts a run. */
     int sec = 30;
     float z = GPUTRONIC_GOLD_TARGET_Z;
     float kp = GPUTRONIC_GOLD_KP;

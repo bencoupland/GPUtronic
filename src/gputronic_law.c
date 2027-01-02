@@ -141,14 +141,17 @@ void gputronic_law_fit_table(GPUtronicLawFit* f) {
     const int N = f->num_sm;
     const float tz = f->target_z;
     float zs[9];
+    double rs[9];
     int ns[9];
     int m = 0;
     ns[m] = N;
     zs[m] = 1.0f;
+    rs[m] = f->rate_ref;
     m++;
     for (int i = 0; i < f->n_probe && m < 9; i++) {
         if (f->rates[i] < 1.0) continue;
         ns[m] = f->probe_n[i];
+        rs[m] = f->rates[i];
         zs[m] = (float)(f->rate_ref / f->rates[i]);
         printf("[CAL] %s table n=%3d rate=%.1f Z=%.3f\n", f->label, ns[m], f->rates[i], zs[m]);
         m++;
@@ -169,6 +172,30 @@ void gputronic_law_fit_table(GPUtronicLawFit* f) {
     if (!found) {
         n_ff = (tz <= zs[0]) ? (float)N : (float)ns[m - 1];
         g = (m > 1) ? (zs[m - 1] - zs[0]) / (float)(ns[0] - ns[m - 1]) : 0.0f;
+    }
+    /* Test path. The compiled slope stays the Z slope above. Only the
+     * starting count moves, to the SM count whose table rate equals
+     * rate_ref / target_z. */
+    if (f->cal_rate) {
+        double target_rate = (tz > 1e-6f) ? f->rate_ref / (double)tz : 0.0;
+        int rfound = 0;
+        float n_rate = n_ff;
+        for (int i = 0; i + 1 < m; i++) {
+            double ra = rs[i], rb = rs[i + 1];
+            if ((target_rate >= ra && target_rate <= rb) || (target_rate <= ra && target_rate >= rb)) {
+                double span = rb - ra;
+                double frac = (fabs(span) > 1e-6) ? (target_rate - ra) / span : 0.0;
+                n_rate = (float)ns[i] + (float)frac * (float)(ns[i + 1] - ns[i]);
+                rfound = 1;
+                break;
+            }
+        }
+        if (!rfound)
+            n_rate = (target_rate >= rs[0]) ? (float)N : (float)ns[m - 1];
+        printf("[CAL] %s cal_rate target rate=%.1f → n_ff=%.1f (Z fit was %.1f)\n",
+               f->label, target_rate, n_rate, n_ff);
+        n_ff = n_rate;
+        found = rfound;
     }
     if (g < 1e-3f) g = 1e-3f;
     float spu = 1.0f / g;
