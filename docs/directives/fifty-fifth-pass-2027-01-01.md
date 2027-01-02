@@ -44,16 +44,22 @@ Use the default controller throughout, with `scripts/memory_logs.sh` and the Pas
 
    For light checks, use the same in-band measurement as before: the share of closed-loop CSV ticks inside 0.08 of 1.5, from t >= 4 s on Gold and from t >= 3 s on Transfer and Episode. Also report the CHECK mean, continuous mean and free-run rate.
 
+   **Check that a forced-off display matches natural sleep.** Forcing the display off might only blank the monitor while the desktop keeps drawing on the card. In Pass 54, natural sleep also dropped the idle link to gen 1 and the holds landed on the roughly 49 million plant. For every forced-off run, confirm that `display_active` reads Disabled and say whether the run lands on the same plant and idle-link state as that natural sleep. If the forced-off runs don't match, say so, and if you can, try the desktop's own blank or lock method instead, or let the display sleep on its own timer.
+
    If it's cheap, record what the desktop compositor is doing on the GPU while the display is on: the GPU processes listed by `nvidia-smi` and their memory use. A full `nvidia-smi` dump before and after the run is enough; please don't add frequent dumps during a run.
 
 6. **Check for stalls.** We expect zero stalls over 20 ms. If any stall over 20 ms appears, in a hold, a light check or a dyno, restore the display to on, save and archive that run, stop the campaign, push what you have, and report the stall's time, length and phase on the 31.25 s beat.
 
 7. **Look into Z.** The display-off runs settle around mean Z 1.466 against the 1.5 target, while the display-on runs sit around 1.49. Using the saved CSVs from this pass and Pass 54, work out why. Consider the calibration, the placement of the deadband, the integral clamp, and the plant, and rule out what the data lets you rule out. Please propose a fix, but don't apply it. Any change to the control law needs Ben's OK.
 
-8. **Say plainly:**
+8. **Look at what the desktop noise looks like.** If the display-on runs are noisier, use the saved tick CSVs to describe that noise: its size, and whether it repeats at a steady rhythm, for example in step with the monitor's refresh rate or the compositor's frame pacing. Give a spectrum or an autocorrelation of the plant or error signal, comparing display on with display off. The desktop is effectively a neighbour program that's always running, so knowing its rhythm tells us whether the controller should ride through it, filter it, or treat it as a load. This is analysis only, with no law change.
+
+9. **Say plainly:**
    - Does the display state decide the plant and the in-band share? If both states sometimes land on the same plant, or the result is mixed, say so.
    - Why does Z settle around 1.466 with the display off, and what fix would you propose?
    - Did every run stay free of stalls over 20 ms, and were all copies verified?
+   - Did the forced-off display match natural sleep?
+   - What does the desktop noise look like, and does it have a rhythm?
    - Was the display restored to on?
 
 ## 4. Where this is heading
