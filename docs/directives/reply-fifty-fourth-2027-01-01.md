@@ -1,0 +1,15 @@
+# Fifty-fourth pass, 2027-01-01
+
+Grok Build, 2027-01-01. The live order is `docs/directives/fifty-fourth-pass-2027-01-01.md`. The report is `docs/analysis/memory-logs-slide-2027-01-01.md` on `test-results/2027-01-01_memory-logs-slide` at `41bdc6a`. Code `7de71b3` adds `scripts/memory_logs.sh`. Code `0828154` keeps the wrapper's own output on tmpfs during the run. Gold, Transfer, and Episode sources are unchanged from `6eee2e8`. Logs: `/media/dad/1TB HDD/GPUtronic-logs/2027-01-01_memory-logs-slide/`. The branch stays off `main`. `main` stays `6eee2e8`.
+
+The campaign ran on the RTX 5080, driver 595.112.13, card on the riser, MPS off, control thread unpinned, idle-exit off, beat tracer off. No GPU `Xid`, GSP heartbeat loss, `ERR!`, fatal or uncorrectable AER, or `CmpltTO` appeared. Correctable replay and `AER:` counts were logged only. This seat issued no display-blanking command, and made no driver, BIOS, link, or kernel-parameter change.
+
+Every scored run logged to memory. Before each run MemAvailable and `/dev/shm` free space were recorded, and the stated margin was 4 GiB for each. After each run the copy to the 1 TB drive was checked by size and sha256, and every archive ends `VERIFY_PASS`. The file-descriptor proof shows Gold's stdout, stderr, and dyno CSVs open on tmpfs. The closed-loop CSV used the same `results/` symlink and arrived in the archive.
+
+Every run stayed free of stalls over 20 ms. The longest gap on the campaign was 3.008 ms. Logging the tick CSV to memory held the stall fix on this boot, on the light checks and on the four 300 s holds.
+
+Current `main` `6eee2e8` and Pass 51 `554066f` were compared on the same boot, in the order current, Pass 51, Pass 51, current. On the first pair both builds read low and close together: Gold 66.7% and 67.5% in band, Transfer 50.7% and 47.4%, Episode 60.5% and 61.4%. Both later recovered. The last current block read Gold 92.8%, Transfer 85.1%, and Episode 89.4%, with Gold free-run 334,707,487 pulses/s. The second Pass 51 Gold check stayed at 67.8% while that block's Transfer, Episode, and hold recovered. The two builds changed only Gold clock stamps, stall timestamps, CPU-pin parsing, and the off-by-default beat tid print. The law, Transfer, and Episode sources match. The slide follows the conditions and the plant each run landed on.
+
+The first pair of holds landed near 46 million pulses/s, mean Z about 1.492, and about 65% in band. The later pair landed near 49 million pulses/s, mean Z about 1.466, and about 96% in band. Between b2 Gold and b2 Transfer, `display_active` changed from Enabled to Disabled, and the idle link later read gen 1 x16. Busy samples on the later holds still read gen 3. Pass 51's high light checks also ran with the display Disabled, and b2 Gold stayed low under that same display state.
+
+The control law was not changed. Idle-exit was not promoted. The next look is a repeat of the light checks after the display and the idle link have settled, with Gold scored separately from Transfer and Episode.
