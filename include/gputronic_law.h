@@ -106,12 +106,22 @@ typedef struct {
     int held_sms;
     int moved;                 /* 1 when this call changed the count */
     float last_rate;           /* last completed window mean, pulses/s */
+    int quiet_sms;             /* count the last trim set; restored after a short spike */
+    int protect;               /* 1 while a short excursion restores quiet_sms */
+    double out_s;              /* continuous time Z has been outside the deadband */
+    double hold_s;             /* 0 uses 0.200 s; longer misses keep the PI count */
+    int slew_sms;              /* restore step; 0 uses 1 */
+    float slew_s;              /* seconds per restore step; 0 uses 0.004 */
+    float slew_credit;         /* SMs the restore may still apply */
+    int restored;              /* 1 when this call moved the count back toward quiet_sms */
 } GPUtronicLawTrim;
 
 /* Slow outer correction. Off unless on is set. Averages finished pulses over
  * about 1 s, then, only while Z is inside the per-tick deadband, moves the
  * held count and n_ff by 1 SM when that mean is outside the rate band.
- * The integral is not an input and is not changed. */
+ * After that move, a Z excursion shorter than hold_s puts the count back.
+ * A miss that lasts hold_s keeps the count the PI reached. The integral is
+ * not an input and is not changed. */
 void gputronic_law_slow_trim(GPUtronicLawTrim* t);
 
 typedef struct {

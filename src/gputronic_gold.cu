@@ -218,6 +218,8 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
  * moves the held count and n_ff by 1 SM when that mean is more than 0.5%
  * from rate_ref / target_z. The per-tick deadband stays 0.08. The integral
  * is not changed. The trim stops at 4 SMs from the calibrated start.
+ * After a trim, a Z excursion shorter than 200 ms puts that count back
+ * at 1 SM per 4 ms. A miss that lasts 200 ms keeps the count the PI reached.
  * Any other set value prints a [WARN] line and stays off.
  * The 0.70/0.30 mix stays. GPUTRONIC_OPEN_SCHED is a host test, off by
  * default. fullwidth and noise then read a loadfile-format schedule
@@ -843,6 +845,11 @@ struct GPUtronicHandle {
     unsigned long long trim_pulses;
     double trim_dt;
     unsigned long long trim_moves;
+    int trim_quiet;          /* count the last trim set */
+    int trim_protect;        /* 1 while a short spike restores trim_quiet */
+    double trim_out_s;       /* continuous time Z has been outside the deadband */
+    float trim_slew_credit;  /* restore slew credit */
+    unsigned long long trim_restores;
     /* Pulse-gap measurement. Filled by the control thread, printed at stop. */
     double gap_last_us;
     double gap_max_us;
@@ -1913,6 +1920,10 @@ static void* control_thread(void* arg) {
                 h->trim_sms = 0;
                 h->trim_pulses = 0;
                 h->trim_dt = 0.0;
+                h->trim_quiet = 0;
+                h->trim_protect = 0;
+                h->trim_out_s = 0.0;
+                h->trim_slew_credit = 0.0f;
                 gold_reset_rate_state(h);
                 n_cmd = N;
             }
@@ -2077,19 +2088,33 @@ static void* control_thread(void* arg) {
             tr.trim_sms = h->trim_sms;
             tr.n_ff = h->n_ff;
             tr.held_sms = n_cmd;
+            tr.quiet_sms = h->trim_quiet;
+            tr.protect = h->trim_protect;
+            tr.out_s = h->trim_out_s;
+            tr.slew_credit = h->trim_slew_credit;
             gputronic_law_slow_trim(&tr);
             h->trim_pulses = tr.win_pulses;
             h->trim_dt = tr.win_dt;
             h->trim_sms = tr.trim_sms;
-            if (tr.moved) {
+            h->trim_quiet = tr.quiet_sms;
+            h->trim_protect = tr.protect;
+            h->trim_out_s = tr.out_s;
+            h->trim_slew_credit = tr.slew_credit;
+            if (tr.moved || tr.restored) {
                 n_cmd = tr.held_sms;
                 h->n_ff = tr.n_ff;
                 h->n_ff_s[h->sel] = tr.n_ff;
+            }
+            if (tr.moved) {
                 h->trim_moves++;
                 printf("[TRIM] rate=%.1f target=%.1f n=%d n_ff=%.1f trim=%d\n",
                        (double)tr.last_rate,
                        (double)h->rate_ref / (double)h->cfg.target_z,
                        n_cmd, (double)h->n_ff, h->trim_sms);
+            }
+            if (tr.restored) {
+                h->trim_restores++;
+                printf("[TRIM] restore n=%d quiet=%d\n", n_cmd, h->trim_quiet);
             }
         }
         h->held_sms = n_cmd;
@@ -2392,7 +2417,7 @@ GPUtronicHandle* gputronic_create(const GPUtronicConfig* cfg_in) {
     printf("[SHAPE] smooth_db=%d slew_sms=%d slew_ms=%.3f integral=raw-e\n",
            h->smooth_db, h->slew_sms, h->slew_s * 1000.0f);
     printf("[I] i_unwind=%.4f\n", h->i_unwind);
-    printf("[TRIM] slow_trim=%d window=1.000s band=0.005 max_sms=4 deadband=%.3f\n",
+    printf("[TRIM] slow_trim=%d window=1.000s band=0.005 max_sms=4 deadband=%.3f restore_ms=200\n",
            h->slow_trim, h->cfg.deadband);
     printf("[LOOP] dt=%d us (%.0f kHz) active_sms=%d floor=%d\n\n",
            h->cfg.control_dt_us, 1000.0 / h->cfg.control_dt_us, h->cfg.num_sm,
@@ -2887,7 +2912,8 @@ void gputronic_stop(GPUtronicHandle* h) {
                (long long)h->n_z, mean, sqrt(var), h->min_sms, h->max_sms,
                (long long)h->csv_rows, h->admitted, h->silence_state);
         if (h->slow_trim)
-            printf("[TRIM] moves=%llu trim_sms=%d\n", h->trim_moves, h->trim_sms);
+            printf("[TRIM] moves=%llu trim_sms=%d restores=%llu\n",
+                   h->trim_moves, h->trim_sms, h->trim_restores);
     }
     h->started = 0;
     gold_print_clock("stop");

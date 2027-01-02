@@ -59,8 +59,9 @@ extern "C" {
  * GPUTRONIC_SLOW_TRIM=1 is a test switch. It averages the pulse rate over
  * 1 s and, only while Z is inside the 0.08 deadband, moves the count and
  * n_ff by 1 SM when that mean is more than 0.5% from the target rate.
- * Unset leaves the deadband hold. Any other set value prints a [WARN]
- * line and stays off. */
+ * A Z excursion shorter than 200 ms then puts that count back. A miss
+ * that lasts 200 ms keeps the count the PI reached. Unset leaves the
+ * deadband hold. Any other set value prints a [WARN] line and stays off. */
 #define GPUTRONIC_GOLD_TARGET_Z 1.0f
 #define GPUTRONIC_GOLD_KP 1.0f
 #define GPUTRONIC_GOLD_KI 1.5f

@@ -206,17 +206,73 @@ void gputronic_law_fit_table(GPUtronicLawFit* f) {
            f->label, tz, n_ff, g, spu, found ? "" : " (target outside table)");
 }
 
+static void trim_clear_protect(GPUtronicLawTrim* t) {
+    t->protect = 0;
+    t->out_s = 0.0;
+    t->slew_credit = 0.0f;
+}
+
+/* Walk held_sms back to the quiet count at the compiled slew. */
+static void trim_restore_step(GPUtronicLawTrim* t) {
+    if (t->held_sms == t->quiet_sms) {
+        t->slew_credit = 0.0f;
+        return;
+    }
+    int slew_sms = t->slew_sms > 0 ? t->slew_sms : 1;
+    float slew_s = t->slew_s > 0.0f ? t->slew_s : 0.004f;
+    if (t->dt > 0.0f)
+        t->slew_credit += (float)slew_sms * t->dt / slew_s;
+    if (t->slew_credit > (float)slew_sms)
+        t->slew_credit = (float)slew_sms;
+    if (t->slew_credit < 0.0f)
+        t->slew_credit = 0.0f;
+    int allow = (int)floorf(t->slew_credit);
+    if (allow < 1) return;
+    int delta = t->quiet_sms - t->held_sms;
+    if (delta > allow) delta = allow;
+    if (delta < -allow) delta = -allow;
+    if (delta == 0) return;
+    int next = t->held_sms + delta;
+    if (next < t->floor_n) next = t->floor_n;
+    if (next > t->num_sm) next = t->num_sm;
+    if (next == t->held_sms) return;
+    int applied = next - t->held_sms;
+    t->held_sms = next;
+    t->slew_credit -= (float)(applied < 0 ? -applied : applied);
+    t->restored = 1;
+}
+
 void gputronic_law_slow_trim(GPUtronicLawTrim* t) {
     t->moved = 0;
+    t->restored = 0;
     if (!t->on || !t->armed) {
         t->win_pulses = 0;
         t->win_dt = 0.0;
+        trim_clear_protect(t);
         return;
     }
     if (t->dt > 0.0f) {
         t->win_pulses += t->dpulse;
         t->win_dt += (double)t->dt;
     }
+
+    /* A trim is kept through a short Z spike. The PI still owns a miss
+     * that lasts hold_s, so a load step is not pulled back. */
+    if (t->protect) {
+        double hold_s = t->hold_s > 0.0 ? t->hold_s : 0.200;
+        if (fabsf(t->target_z - t->z) >= t->deadband) {
+            if (t->dt > 0.0f) t->out_s += (double)t->dt;
+            t->slew_credit = 0.0f;
+            if (t->out_s >= hold_s) {
+                t->quiet_sms = t->held_sms;
+                trim_clear_protect(t);
+            }
+        } else {
+            t->out_s = 0.0;
+            trim_restore_step(t);
+        }
+    }
+
     double win_s = t->win_s > 0.0 ? t->win_s : 1.0;
     /* Float dt does not sum to an exact second. Close within 0.1 ms. */
     if (t->win_dt + 1e-4 < win_s) return;
@@ -229,6 +285,9 @@ void gputronic_law_slow_trim(GPUtronicLawTrim* t) {
     if (t->rate_ref <= 1.0f || t->target_z <= 1e-6f || rate <= 1.0) return;
     /* Fast loop owns the count while Z is outside the per-tick deadband. */
     if (fabsf(t->target_z - t->z) >= t->deadband) return;
+    /* Finish a restore before the next 1 SM trim, so the step starts from
+     * the quiet count rather than from a count the spike left behind. */
+    if (t->protect && t->held_sms != t->quiet_sms) return;
 
     float band = t->band > 0.0f ? t->band : 0.005f;
     int max_sms = t->max_sms > 0 ? t->max_sms : 4;
@@ -241,7 +300,8 @@ void gputronic_law_slow_trim(GPUtronicLawTrim* t) {
 
     int next_trim = t->trim_sms + delta;
     if (next_trim > max_sms || next_trim < -max_sms) return;
-    int next_n = t->held_sms + delta;
+    int base_n = t->protect ? t->quiet_sms : t->held_sms;
+    int next_n = base_n + delta;
     if (next_n < t->floor_n || next_n > t->num_sm) return;
 
     float next_ff = t->n_ff + (float)delta;
@@ -251,6 +311,10 @@ void gputronic_law_slow_trim(GPUtronicLawTrim* t) {
     t->n_ff = next_ff;
     t->trim_sms = next_trim;
     t->moved = 1;
+    t->quiet_sms = next_n;
+    t->protect = 1;
+    t->out_s = 0.0;
+    t->slew_credit = 0.0f;
 }
 
 int gputronic_law_rate_tick(GPUtronicLawRate* r, float dt,

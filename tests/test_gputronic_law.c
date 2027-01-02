@@ -771,6 +771,44 @@ static void test_slow_trim(void) {
     gputronic_law_pi_tick(&s, 1e-5f);
     expect_int("trim then db n", s.n_cmd, 55);
     expect_bits("trim then db i", s.integral, bits(0.4f));
+
+    /* A 20 ms Z spike may move the count. When Z returns, the trim count
+     * comes back at 1 SM per 4 ms. */
+    t = base_trim();
+    trim_feed(&t, 102000.0, 100, 0.01f);
+    expect_int("trim spike start n", t.held_sms, 55);
+    expect_int("trim spike quiet", t.quiet_sms, 55);
+    t.z = 1.62f;
+    t.held_sms = 57;
+    t.dt = 0.001f;
+    t.dpulse = 90;
+    for (int i = 0; i < 20; i++)
+        gputronic_law_slow_trim(&t);
+    expect_int("trim spike outside n", t.held_sms, 57);
+    expect_int("trim spike still quiet", t.quiet_sms, 55);
+    t.z = 1.45f;
+    gputronic_law_slow_trim(&t);
+    expect_int("trim restore waits slew", t.held_sms, 57);
+    for (int i = 0; i < 12; i++)
+        gputronic_law_slow_trim(&t);
+    expect_int("trim restore n", t.held_sms, 55);
+    expect_bits("trim restore nff", t.n_ff, bits(55.0f));
+
+    /* A miss that lasts 200 ms keeps the count the fast loop reached. */
+    t = base_trim();
+    trim_feed(&t, 102000.0, 100, 0.01f);
+    t.z = 1.62f;
+    t.held_sms = 57;
+    t.dt = 0.001f;
+    t.dpulse = 90;
+    for (int i = 0; i < 250; i++)
+        gputronic_law_slow_trim(&t);
+    expect_int("trim long miss quiet", t.quiet_sms, 57);
+    expect_int("trim long miss protect", t.protect, 0);
+    t.z = 1.45f;
+    for (int i = 0; i < 20; i++)
+        gputronic_law_slow_trim(&t);
+    expect_int("trim long miss n", t.held_sms, 57);
 }
 
 int main(void) {
