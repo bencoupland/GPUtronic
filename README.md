@@ -187,7 +187,7 @@ make episode && ./build/gputronic_episode check
 
 CSV lands under `results/` every run. Dyno rate is always a wall window, never the lagging EMA alone.
 
-A campaign run writes that output to memory first. `scripts/memory_logs.sh` points `results/` at a fresh directory under `/dev/shm` and sends the monitor logs to the same place. The working directory and the build stay on disk. Before the run the script records free memory and free space on `/dev/shm`, and it does not start unless both are at least 4 GiB. After the run it copies every output file to the log store, checks the size and `sha256sum` of each file, and only then clears the tmpfs files. If the copy or the check fails, the tmpfs files stay and the campaign stops. The tracked files that live under `results/` are moved aside for the run and put back afterward. `docs/LOGS.md` names the log store.
+A campaign run writes that output to memory first. `scripts/memory_logs.sh` points `results/` at a fresh directory under `/dev/shm` and sends the monitor logs to the same place. The working directory and the build stay on disk. Before the run the script records free memory and free space on `/dev/shm`, and it does not start unless both are at least 4 GiB. After the run it copies every output file to the log store, checks the size and `sha256sum` of each file, and only then clears the tmpfs files. If the copy or the check fails, the tmpfs files stay and the campaign stops. The tracked files that live under `results/` are moved aside for the run and put back afterward. `docs/LOGS.md` names the log store. The Pass 54 measurement is `docs/analysis/memory-logs-slide-2027-01-01.md`.
 
 ## The shared control block
 
@@ -597,7 +597,7 @@ gputronic_destroy
 
 **Reads.** The plant, through F-04 and F-05. `check` also reads Z from the closed loop.
 
-**Writes.** A pass or a fail on stdout. CSV under `results/`. A campaign run points that directory at tmpfs and copies it to the log store after the run.
+**Writes.** A pass or a fail on stdout. CSV under `results/`. A campaign run uses `scripts/memory_logs.sh`: that directory points at tmpfs, and the files are copied to the log store after the run.
 
 **Calculation.** `dyno` holds fixed SM counts and fits rate against the count. `step` runs the full launch, then half, then the full launch. `check` runs `dyno` and then a 20 s closed loop. The rate in these checks is a wall-clock window of pulses.
 
