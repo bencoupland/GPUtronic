@@ -290,7 +290,7 @@ void gputronic_law_slow_trim(GPUtronicLawTrim* t) {
     if (t->protect && t->held_sms != t->quiet_sms) return;
 
     float band = t->band > 0.0f ? t->band : 0.005f;
-    int max_sms = t->max_sms > 0 ? t->max_sms : 4;
+    int max_sms = t->max_sms > 0 ? t->max_sms : 12;
     double target = (double)t->rate_ref / (double)t->target_z;
     double err = (rate - target) / target;
     int delta = 0;

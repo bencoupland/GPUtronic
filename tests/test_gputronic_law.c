@@ -736,8 +736,14 @@ static void test_slow_trim(void) {
     t = base_trim();
     for (int k = 0; k < 5; k++)
         trim_feed(&t, 110000.0, 100, 0.01f);
-    expect_int("trim cap n", t.held_sms, 52);
-    expect_int("trim cap sms", t.trim_sms, -4);
+    expect_int("trim past old cap n", t.held_sms, 51);
+    expect_int("trim past old cap sms", t.trim_sms, -5);
+
+    t = base_trim();
+    for (int k = 0; k < 13; k++)
+        trim_feed(&t, 110000.0, 100, 0.01f);
+    expect_int("trim cap n", t.held_sms, 44);
+    expect_int("trim cap sms", t.trim_sms, -12);
 
     t = base_trim();
     t.held_sms = 2;

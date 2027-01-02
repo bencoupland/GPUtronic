@@ -90,7 +90,7 @@ typedef struct {
     int armed;                 /* 1 only while the admitted closed loop is tracking */
     double win_s;              /* 0 uses 1.0 s */
     float band;                /* fraction of target rate; 0 uses 0.005 */
-    int max_sms;               /* 0 uses 4; cap on |trim_sms| */
+    int max_sms;               /* 0 uses 12; cap on |trim_sms| */
     int floor_n;
     int num_sm;
     float deadband;            /* per-tick deadband; trim waits until Z is inside it */

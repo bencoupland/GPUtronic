@@ -217,7 +217,7 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
  * averages the pulse rate and, only while Z is inside the 0.08 deadband,
  * moves the held count and n_ff by 1 SM when that mean is more than 0.5%
  * from rate_ref / target_z. The per-tick deadband stays 0.08. The integral
- * is not changed. The trim stops at 4 SMs from the calibrated start.
+ * is not changed. The trim stops at 12 SMs from the calibrated start.
  * After a trim, a Z excursion shorter than 200 ms puts that count back
  * at 1 SM per 4 ms. A miss that lasts 200 ms keeps the count the PI reached.
  * Any other set value prints a [WARN] line and stays off.
@@ -2417,7 +2417,7 @@ GPUtronicHandle* gputronic_create(const GPUtronicConfig* cfg_in) {
     printf("[SHAPE] smooth_db=%d slew_sms=%d slew_ms=%.3f integral=raw-e\n",
            h->smooth_db, h->slew_sms, h->slew_s * 1000.0f);
     printf("[I] i_unwind=%.4f\n", h->i_unwind);
-    printf("[TRIM] slow_trim=%d window=1.000s band=0.005 max_sms=4 deadband=%.3f restore_ms=200\n",
+    printf("[TRIM] slow_trim=%d window=1.000s band=0.005 max_sms=12 deadband=%.3f restore_ms=200\n",
            h->slow_trim, h->cfg.deadband);
     printf("[LOOP] dt=%d us (%.0f kHz) active_sms=%d floor=%d\n\n",
            h->cfg.control_dt_us, 1000.0 / h->cfg.control_dt_us, h->cfg.num_sm,
