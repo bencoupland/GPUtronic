@@ -308,7 +308,7 @@ gputronic_destroy
 
 **Reads.** The plant, through F-04 and F-05. `check` also reads Z from the closed loop.
 
-**Writes.** A pass or a fail on stdout. CSV under `results/`.
+**Writes.** A pass or a fail on stdout. CSV under `results/`. A campaign run uses `scripts/memory_logs.sh`: that directory points at tmpfs, and the files are copied to the log store after the run.
 
 **Calculation.** `dyno` holds fixed SM counts and fits rate against the count. `step` runs the full launch, then half, then the full launch. `check` runs `dyno` and then a 20 s closed loop. The rate in these checks is a wall-clock window of pulses.
 
