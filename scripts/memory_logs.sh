@@ -46,6 +46,13 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 MARGIN_KB=${MEMORY_LOG_MARGIN_KB:-4194304}
 SHM_ROOT=${MEMORY_LOG_SHM:-/dev/shm/gputronic-memory-logs}
 SHM="$SHM_ROOT/$NAME"
+DEST="$ARCHIVE/${NAME}"
+
+# Refuse before creating or changing anything if this run name is taken.
+if [ -e "$DEST" ] || [ -L "$DEST" ]; then
+  echo "MEMORY_LOG_STOP $NAME archive destination already exists: $DEST; choose another run name" >&2
+  exit 2
+fi
 SAVED="$WORKTREE/results.memlog-saved"
 
 mem_kb=$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)
@@ -87,35 +94,98 @@ restore_results() {
   fi
 }
 
+kill_tree() {
+  local parent=$1 child
+  for child in $(pgrep -P "$parent" 2>/dev/null); do
+    kill_tree "$child"
+  done
+  kill -TERM "$parent" 2>/dev/null || true
+}
+
+finish_tee() {
+  if [ -n "$TEE_PID" ]; then
+    exec 1>&8 2>&9
+    wait "$TEE_PID" 2>/dev/null || true
+    TEE_PID=""
+  fi
+}
+
+on_exit() {
+  local status=$?
+  trap - EXIT
+  trap '' INT TERM
+  if [ -n "$CHILD" ]; then
+    kill_tree "$CHILD"
+    wait "$CHILD" 2>/dev/null || true
+    CHILD=""
+  fi
+  restore_results
+  finish_tee
+  if [ -d "$SHM" ]; then
+    local partial="$ARCHIVE/${NAME}-interrupted"
+    if [ -e "$partial" ] || [ -L "$partial" ] || ! mkdir "$partial"; then
+      partial=$(mktemp -d "$ARCHIVE/${NAME}-interrupted.XXXXXX") || partial=""
+    fi
+    if [ -n "$partial" ]; then
+      echo "UNVERIFIED: the run or its archive did not finish normally (exit $status). The tmpfs copy was kept at $SHM." > "$partial/UNVERIFIED.txt"
+      if cp -a "$SHM/." "$partial/"; then
+        echo "MEMORY_LOG_INTERRUPTED $NAME unverified copy at $partial; tmpfs kept at $SHM" >&2
+      else
+        echo "MEMORY_LOG_STOP $NAME interrupted copy failed; tmpfs kept at $SHM" >&2
+      fi
+    fi
+  fi
+  exit "$status"
+}
+
+CHILD=""
+TEE_PID=""
+
 mkdir -p "$SHM/results" "$SHM/monitor"
+# Save the caller's output so the tee below can be closed and waited for.
+exec 8>&1 9>&2
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 # Keep this script's own stdout and stderr on tmpfs for the run.
 exec > >(tee "$SHM/monitor/${NAME}-memory-logs.txt") 2>&1
+TEE_PID=$!
 mv "$WORKTREE/results" "$SAVED"
 ln -s "$SHM/results" "$WORKTREE/results"
 
 rc=0
+# Wait for a background job so INT and TERM are handled during the run.
+# Start it with monitor mode so the command keeps its normal signals.
+set -m
 if [ "$MONITOR" -eq 1 ]; then
   (
+    exec 8>&- 9>&-
     cd "$WORKTREE" || exit 1
     "$ROOT/scripts/campaign_monitor.sh" run "$NAME" "$LIMIT" "$SHM/monitor" -- "$@"
-  )
-  rc=$?
+  ) &
 else
   (
+    exec 8>&- 9>&-
     cd "$WORKTREE" || exit 1
     timeout --signal=TERM --kill-after=8 "$LIMIT" "$@"
-  ) > "$SHM/monitor/${NAME}.wrapper.txt" 2>&1
-  rc=$?
+  ) > "$SHM/monitor/${NAME}.wrapper.txt" 2>&1 &
 fi
+CHILD=$!
+set +m
+wait "$CHILD"
+rc=$?
+CHILD=""
 
 # Put the on-disk results directory back before the copy, so a failed copy
 # does not leave the worktree pointed at tmpfs. The tmpfs files stay until
 # the copy is verified.
 restore_results
+finish_tee
 
-DEST="$ARCHIVE/$NAME"
-rm -rf "$DEST"
-mkdir -p "$DEST"
+if ! mkdir "$DEST"; then
+  echo "MEMORY_LOG_STOP $NAME cannot create archive destination: $DEST; tmpfs kept at $SHM" >&2
+  exit 3
+fi
 if ! cp -a "$SHM/." "$DEST/"; then
   echo "MEMORY_LOG_STOP $NAME copy failed; tmpfs kept at $SHM" >&2
   exit 3
