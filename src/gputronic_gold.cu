@@ -213,6 +213,12 @@ __device__ __forceinline__ float gold_tensor_work(int sm) {
  * calibration rates to rate_ref / target_z. Unset keeps the Z interpolation.
  * The slope sms_per_u stays the compiled Z slope. Any other set value
  * prints a [WARN] line and stays on the Z fit.
+ * GPUTRONIC_SLOW_TRIM=1 is a separate test switch. Once a second it
+ * averages the pulse rate and, only while Z is inside the 0.08 deadband,
+ * moves the held count and n_ff by 1 SM when that mean is more than 0.5%
+ * from rate_ref / target_z. The per-tick deadband stays 0.08. The integral
+ * is not changed. The trim stops at 4 SMs from the calibrated start.
+ * Any other set value prints a [WARN] line and stays off.
  * The 0.70/0.30 mix stays. GPUTRONIC_OPEN_SCHED is a host test, off by
  * default. fullwidth and noise then read a loadfile-format schedule
  * (t_ms scale, optional active_sms). Unset keeps scale 1.0 and the launch
@@ -832,6 +838,11 @@ struct GPUtronicHandle {
     int plant_saw_change;    /* 1 after a plant recalibration this run */
     double plant_return_s;
     int plant_return_sign;
+    int slow_trim;           /* test: GPUTRONIC_SLOW_TRIM=1 */
+    int trim_sms;            /* SMs the slow trim has applied */
+    unsigned long long trim_pulses;
+    double trim_dt;
+    unsigned long long trim_moves;
     /* Pulse-gap measurement. Filled by the control thread, printed at stop. */
     double gap_last_us;
     double gap_max_us;
@@ -1171,6 +1182,18 @@ static int gold_cal_rate_on(void) {
     if (ev[0] == '1' && ev[1] == '\0')
         return 1;
     printf("[WARN] GPUTRONIC_CAL_RATE=%s ignored; calibration stays on the Z fit\n", ev);
+    return 0;
+}
+
+/* Test only. Unset or 0 keeps the slow trim off.
+ * Exact 1 turns it on. Any other set value prints [WARN] and stays off. */
+static int gold_slow_trim_on(void) {
+    const char* ev = getenv("GPUTRONIC_SLOW_TRIM");
+    if (!ev || !*ev || (ev[0] == '0' && ev[1] == '\0'))
+        return 0;
+    if (ev[0] == '1' && ev[1] == '\0')
+        return 1;
+    printf("[WARN] GPUTRONIC_SLOW_TRIM=%s ignored; slow trim stays off\n", ev);
     return 0;
 }
 
@@ -1887,6 +1910,9 @@ static void* control_thread(void* arg) {
                 h->cal_sustain_from_us = t + 700000.0;
                 h->integral = 0.0f;
                 h->silence_state = 0;
+                h->trim_sms = 0;
+                h->trim_pulses = 0;
+                h->trim_dt = 0.0;
                 gold_reset_rate_state(h);
                 n_cmd = N;
             }
@@ -2032,6 +2058,40 @@ static void* control_thread(void* arg) {
 
         if (n_cmd < GPUTRONIC_SM_FLOOR) n_cmd = GPUTRONIC_SM_FLOOR;
         if (n_cmd > N) n_cmd = N;
+        if (h->slow_trim) {
+            GPUtronicLawTrim tr;
+            memset(&tr, 0, sizeof tr);
+            tr.on = 1;
+            tr.armed = h->calibrated && h->admitted && h->open_loop_sms < 0
+                       && h->silence_state == 0 && !h->probing;
+            tr.deadband = h->cfg.deadband;
+            tr.target_z = h->cfg.target_z;
+            tr.z = z;
+            tr.rate_ref = h->rate_ref;
+            tr.dpulse = dpulse;
+            tr.dt = dt;
+            tr.floor_n = GPUTRONIC_SM_FLOOR;
+            tr.num_sm = N;
+            tr.win_pulses = h->trim_pulses;
+            tr.win_dt = h->trim_dt;
+            tr.trim_sms = h->trim_sms;
+            tr.n_ff = h->n_ff;
+            tr.held_sms = n_cmd;
+            gputronic_law_slow_trim(&tr);
+            h->trim_pulses = tr.win_pulses;
+            h->trim_dt = tr.win_dt;
+            h->trim_sms = tr.trim_sms;
+            if (tr.moved) {
+                n_cmd = tr.held_sms;
+                h->n_ff = tr.n_ff;
+                h->n_ff_s[h->sel] = tr.n_ff;
+                h->trim_moves++;
+                printf("[TRIM] rate=%.1f target=%.1f n=%d n_ff=%.1f trim=%d\n",
+                       (double)tr.last_rate,
+                       (double)h->rate_ref / (double)h->cfg.target_z,
+                       n_cmd, (double)h->n_ff, h->trim_sms);
+            }
+        }
         h->held_sms = n_cmd;
         h->h_ctrl->active_sms = n_cmd;
         __sync_synchronize();
@@ -2271,6 +2331,7 @@ GPUtronicHandle* gputronic_create(const GPUtronicConfig* cfg_in) {
         const char* shape = getenv("GPUTRONIC_SMOOTH_DB");
         int slew_off = 0;
         if (shape && *shape && atoi(shape)) h->smooth_db = 1;
+        h->slow_trim = gold_slow_trim_on();
         h->slew_sms = GPUTRONIC_GOLD_SLEW_SMS;
         h->slew_s = GPUTRONIC_GOLD_SLEW_MS * 0.001f;
         shape = getenv("GPUTRONIC_SLEW_SMS");
@@ -2331,6 +2392,8 @@ GPUtronicHandle* gputronic_create(const GPUtronicConfig* cfg_in) {
     printf("[SHAPE] smooth_db=%d slew_sms=%d slew_ms=%.3f integral=raw-e\n",
            h->smooth_db, h->slew_sms, h->slew_s * 1000.0f);
     printf("[I] i_unwind=%.4f\n", h->i_unwind);
+    printf("[TRIM] slow_trim=%d window=1.000s band=0.005 max_sms=4 deadband=%.3f\n",
+           h->slow_trim, h->cfg.deadband);
     printf("[LOOP] dt=%d us (%.0f kHz) active_sms=%d floor=%d\n\n",
            h->cfg.control_dt_us, 1000.0 / h->cfg.control_dt_us, h->cfg.num_sm,
            GPUTRONIC_SM_FLOOR);
@@ -2823,6 +2886,8 @@ void gputronic_stop(GPUtronicHandle* h) {
         printf("\n[STATS] samples=%lld mean_Z=%.4f std_Z=%.4f active_sms=%d..%d rows_csv=%lld admit=%d silence=%d\n",
                (long long)h->n_z, mean, sqrt(var), h->min_sms, h->max_sms,
                (long long)h->csv_rows, h->admitted, h->silence_state);
+        if (h->slow_trim)
+            printf("[TRIM] moves=%llu trim_sms=%d\n", h->trim_moves, h->trim_sms);
     }
     h->started = 0;
     gold_print_clock("stop");
@@ -3994,6 +4059,7 @@ static void usage(const char* argv0) {
     printf("    GPUTRONIC_KP / KI / KD         # override; unset keeps compiled 1.0 / 1.5 / 0\n");
     printf("    GPUTRONIC_SMOOTH_DB=1          # test only; unset keeps the hard deadband\n");
     printf("    GPUTRONIC_CAL_RATE=1           # test only; pick n_ff from rate; unset keeps the Z fit\n");
+    printf("    GPUTRONIC_SLOW_TRIM=1          # test only; 1 s rate trim; unset leaves the deadband hold\n");
     printf("    GPUTRONIC_I_UNWIND=<k>         # override; unset keeps 3; 0 or 1 turns unwind off\n");
     printf("                                   # any other set value warns and stays on 3\n");
     printf("    GPUTRONIC_SLEW_SMS / SLEW_MS   # override; unset keeps 1 SM / 4 ms; 0 turns slew off\n");

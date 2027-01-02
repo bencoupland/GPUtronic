@@ -86,6 +86,35 @@ typedef struct {
 void gputronic_law_fit_table(GPUtronicLawFit* f);
 
 typedef struct {
+    int on;                    /* 0 leaves the command and the window unchanged */
+    int armed;                 /* 1 only while the admitted closed loop is tracking */
+    double win_s;              /* 0 uses 1.0 s */
+    float band;                /* fraction of target rate; 0 uses 0.005 */
+    int max_sms;               /* 0 uses 4; cap on |trim_sms| */
+    int floor_n;
+    int num_sm;
+    float deadband;            /* per-tick deadband; trim waits until Z is inside it */
+    float target_z;
+    float z;
+    float rate_ref;
+    unsigned long long dpulse;
+    float dt;
+    unsigned long long win_pulses;
+    double win_dt;
+    int trim_sms;              /* SMs already applied; negative means fewer SMs */
+    float n_ff;
+    int held_sms;
+    int moved;                 /* 1 when this call changed the count */
+    float last_rate;           /* last completed window mean, pulses/s */
+} GPUtronicLawTrim;
+
+/* Slow outer correction. Off unless on is set. Averages finished pulses over
+ * about 1 s, then, only while Z is inside the per-tick deadband, moves the
+ * held count and n_ff by 1 SM when that mean is outside the rate band.
+ * The integral is not an input and is not changed. */
+void gputronic_law_slow_trim(GPUtronicLawTrim* t);
+
+typedef struct {
     unsigned long long win_pulses;
     unsigned long long win_pulses_t;
     double win_dt;

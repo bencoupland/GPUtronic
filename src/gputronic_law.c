@@ -206,6 +206,53 @@ void gputronic_law_fit_table(GPUtronicLawFit* f) {
            f->label, tz, n_ff, g, spu, found ? "" : " (target outside table)");
 }
 
+void gputronic_law_slow_trim(GPUtronicLawTrim* t) {
+    t->moved = 0;
+    if (!t->on || !t->armed) {
+        t->win_pulses = 0;
+        t->win_dt = 0.0;
+        return;
+    }
+    if (t->dt > 0.0f) {
+        t->win_pulses += t->dpulse;
+        t->win_dt += (double)t->dt;
+    }
+    double win_s = t->win_s > 0.0 ? t->win_s : 1.0;
+    /* Float dt does not sum to an exact second. Close within 0.1 ms. */
+    if (t->win_dt + 1e-4 < win_s) return;
+
+    double rate = t->win_pulses / t->win_dt;
+    t->last_rate = (float)rate;
+    t->win_pulses = 0;
+    t->win_dt = 0.0;
+
+    if (t->rate_ref <= 1.0f || t->target_z <= 1e-6f || rate <= 1.0) return;
+    /* Fast loop owns the count while Z is outside the per-tick deadband. */
+    if (fabsf(t->target_z - t->z) >= t->deadband) return;
+
+    float band = t->band > 0.0f ? t->band : 0.005f;
+    int max_sms = t->max_sms > 0 ? t->max_sms : 4;
+    double target = (double)t->rate_ref / (double)t->target_z;
+    double err = (rate - target) / target;
+    int delta = 0;
+    if (err > (double)band) delta = -1;
+    else if (err < -(double)band) delta = 1;
+    if (delta == 0) return;
+
+    int next_trim = t->trim_sms + delta;
+    if (next_trim > max_sms || next_trim < -max_sms) return;
+    int next_n = t->held_sms + delta;
+    if (next_n < t->floor_n || next_n > t->num_sm) return;
+
+    float next_ff = t->n_ff + (float)delta;
+    if (next_ff < (float)t->floor_n) next_ff = (float)t->floor_n;
+    if (next_ff > (float)t->num_sm) next_ff = (float)t->num_sm;
+    t->held_sms = next_n;
+    t->n_ff = next_ff;
+    t->trim_sms = next_trim;
+    t->moved = 1;
+}
+
 int gputronic_law_rate_tick(GPUtronicLawRate* r, float dt,
                             unsigned long long dpulse,
                             unsigned long long dpulse_t) {

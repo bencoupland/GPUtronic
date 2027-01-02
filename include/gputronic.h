@@ -55,7 +55,12 @@ extern "C" {
  * Any other set GPUTRONIC_I_UNWIND value prints a [WARN] line and stays on 3.
  * GPUTRONIC_CAL_RATE=1 is a test switch. It picks n_ff by interpolating the
  * calibration rates to rate_ref / target_z. Unset keeps the Z interpolation.
- * Any other set value prints a [WARN] line and stays on the Z fit. */
+ * Any other set value prints a [WARN] line and stays on the Z fit.
+ * GPUTRONIC_SLOW_TRIM=1 is a test switch. It averages the pulse rate over
+ * 1 s and, only while Z is inside the 0.08 deadband, moves the count and
+ * n_ff by 1 SM when that mean is more than 0.5% from the target rate.
+ * Unset leaves the deadband hold. Any other set value prints a [WARN]
+ * line and stays off. */
 #define GPUTRONIC_GOLD_TARGET_Z 1.0f
 #define GPUTRONIC_GOLD_KP 1.0f
 #define GPUTRONIC_GOLD_KI 1.5f

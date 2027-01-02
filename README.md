@@ -523,6 +523,8 @@ n = round(n_ff - u * sms_per_u)
 
 While `|e|` is below the deadband (0.08), the count stays where it is and the integral does not change. Outside the deadband the integral steps by `e * dt`, then stops at `±integral_clamp`. The compiled opposing-sign unwind is `k = 3`: when error and integral have opposite signs, that step is `3 * e * dt`. A scaled step that would cross zero is clamped to zero when the unscaled step would have stayed on the same side. `GPUTRONIC_I_UNWIND` overrides `k` for one run. `GPUTRONIC_I_UNWIND=0` or `1` turns the unwind off and restores the unscaled step. Any other set value prints a `[WARN]` line and stays on the compiled `k = 3`. If that trial count is below the floor while `e` is positive, or above the full launch while `e` is negative, the integral is left unchanged for that tick. After the update, `n` is clamped to the floor through the launch count.
 
+`GPUTRONIC_SLOW_TRIM=1` is a test switch, off when unset. It does not shrink the 0.08 deadband. While the admitted loop is tracking, it sums finished pulses for 1.0 s. At the end of that second, if Z is still inside the deadband and the mean pulse rate is more than 0.5% from `rate_ref / target_z`, it moves the held count and `n_ff` by 1 SM toward the target rate. The integral is left unchanged, so the unwind does not see this step. The trim stops at 4 SMs from the count the calibration left, and it does not run while Z is outside the deadband, while silence holds, or during calibration. Any other set value prints `[WARN]` and stays off.
+
 The clamp in force is, in this order: `GPUTRONIC_ICLAMP_SMS` if that test switch is set; else `integral_clamp` when the config value is greater than 0; else the scaled law
 
 ```
@@ -533,7 +535,7 @@ so the largest integral correction is 20% of the launch count, in SMs. On an 82-
 
 `gputronic_set_open_loop_sms(h, n)` sets case 2, 3, or 4: `n > 0` holds that count, `0` holds the full launch, and a negative value returns to the PI.
 
-**Code.** `gputronic_law_pi_tick`, `gputronic_law_iclamp`, `gputronic_law_silence`, and `gputronic_law_plant` in `src/gputronic_law.c`, called from `control_thread` and `gold_set_iclamp`. `gputronic_set_target`, `gputronic_set_gains`, `gputronic_set_kd`, `gputronic_set_deadband`, `gputronic_set_open_loop_sms`. `make host-check` runs this law on the CPU. Z and the sensor selector stay in `control_thread`.
+**Code.** `gputronic_law_pi_tick`, `gputronic_law_iclamp`, `gputronic_law_silence`, `gputronic_law_plant`, and `gputronic_law_slow_trim` in `src/gputronic_law.c`, called from `control_thread` and `gold_set_iclamp`. `gputronic_set_target`, `gputronic_set_gains`, `gputronic_set_kd`, `gputronic_set_deadband`, `gputronic_set_open_loop_sms`. `make host-check` runs this law on the CPU. Z and the sensor selector stay in `control_thread`.
 
 ### Actuator [F-11]
 
@@ -627,6 +629,8 @@ Values in force when a run sets nothing. A test switch left unset keeps the comp
 | Kp, Ki, Kd | 1.0, 1.5, 0 | `GPUTRONIC_GOLD_KP/KI/KD`. Setters `gputronic_set_gains`, `gputronic_set_kd`. `GPUTRONIC_KP`, `GPUTRONIC_KI`, `GPUTRONIC_KD` override one run. Unset keeps the compiled gains. A `run` CLI Kp or Ki still wins |
 | Deadband | 0.08 | `GPUTRONIC_GOLD_DEADBAND`, `gputronic_set_deadband`, env `GPUTRONIC_DEADBAND` |
 | Smooth deadband | off | Test only: `GPUTRONIC_SMOOTH_DB=1` shifts the proportional error by the deadband. The integral still uses the raw error. Unset keeps the hard deadband |
+| Rate calibration | off | Test only: `GPUTRONIC_CAL_RATE=1` picks `n_ff` from the calibration rates. Unset keeps the Z interpolation. The slope stays the Z slope |
+| Slow trim | off | Test only: `GPUTRONIC_SLOW_TRIM=1` moves the count by 1 SM once a second when the 1 s pulse rate is more than 0.5% from the target, and only while Z is inside the 0.08 deadband. Cap 4 SMs. Unset leaves the deadband hold |
 | SM slew limit | 1 SM / 4 ms | `GPUTRONIC_GOLD_SLEW_SMS` and `GPUTRONIC_GOLD_SLEW_MS`. `GPUTRONIC_SLEW_SMS` and `GPUTRONIC_SLEW_MS` override one run. Unset keeps 1 SM per 4 ms. `GPUTRONIC_SLEW_SMS=0` or `GPUTRONIC_SLEW_MS=0` turns the limiter off and leaves the command unlimited. While the count is slewing, the integral still updates unless the floor or the launch is saturated in the error's direction |
 | Opposing-sign unwind | k = 3 | `GPUTRONIC_LAW_I_UNWIND`. When error and integral have opposite signs, the integral increment is scaled by 3. `GPUTRONIC_I_UNWIND` overrides one run. Unset keeps 3. `GPUTRONIC_I_UNWIND=0` or `1` turns the unwind off and restores the unscaled step. Any other set value prints a `[WARN]` line and stays on 3 |
 | Integral clamp | scaled: `Ki * clamp * sms_per_u = 0.20 * num_sm` | `integral_clamp` (> 0 = fixed override), `GPUTRONIC_GOLD_INTEGRAL_SMS_FRAC`. Test only: `GPUTRONIC_ICLAMP_SMS` sets the budget in SMs for one run |

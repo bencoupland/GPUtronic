@@ -673,6 +673,106 @@ static void test_fit_saved_tables(void) {
     check_saved_table("p54-a2", 49467820.0, p54_a2);
 }
 
+static void trim_feed(GPUtronicLawTrim* t, double rate, int ticks, float dt) {
+    t->dt = dt;
+    t->dpulse = (unsigned long long)(rate * (double)dt + 0.5);
+    for (int i = 0; i < ticks; i++)
+        gputronic_law_slow_trim(t);
+}
+
+static GPUtronicLawTrim base_trim(void) {
+    GPUtronicLawTrim t;
+    memset(&t, 0, sizeof t);
+    t.on = 1;
+    t.armed = 1;
+    t.deadband = 0.08f;
+    t.target_z = 1.5f;
+    t.z = 1.45f;
+    t.rate_ref = 150000.0f;
+    t.floor_n = 2;
+    t.num_sm = 82;
+    t.n_ff = 56.0f;
+    t.held_sms = 56;
+    return t;
+}
+
+static void test_slow_trim(void) {
+    GPUtronicLawTrim t = base_trim();
+    t.on = 0;
+    trim_feed(&t, 102000.0, 100, 0.01f);
+    expect_int("trim off n", t.held_sms, 56);
+    expect_int("trim off moved", t.moved, 0);
+    expect_bits("trim off nff", t.n_ff, bits(56.0f));
+
+    t = base_trim();
+    trim_feed(&t, 102000.0, 40, 0.01f);
+    expect_int("trim short n", t.held_sms, 56);
+    expect_int("trim short moved", t.moved, 0);
+
+    t = base_trim();
+    trim_feed(&t, 100000.0, 100, 0.01f);
+    expect_int("trim on target n", t.held_sms, 56);
+    expect_int("trim on target moved", t.moved, 0);
+
+    t = base_trim();
+    trim_feed(&t, 102000.0, 100, 0.01f);
+    expect_int("trim high n", t.held_sms, 55);
+    expect_bits("trim high nff", t.n_ff, bits(55.0f));
+    expect_int("trim high sms", t.trim_sms, -1);
+    expect_int("trim high moved", t.moved, 1);
+
+    t = base_trim();
+    trim_feed(&t, 98000.0, 100, 0.01f);
+    expect_int("trim low n", t.held_sms, 57);
+    expect_bits("trim low nff", t.n_ff, bits(57.0f));
+    expect_int("trim low sms", t.trim_sms, 1);
+
+    t = base_trim();
+    t.z = 1.60f; /* outside the 0.08 deadband */
+    trim_feed(&t, 102000.0, 100, 0.01f);
+    expect_int("trim outside db n", t.held_sms, 56);
+    expect_int("trim outside db moved", t.moved, 0);
+
+    t = base_trim();
+    for (int k = 0; k < 5; k++)
+        trim_feed(&t, 110000.0, 100, 0.01f);
+    expect_int("trim cap n", t.held_sms, 52);
+    expect_int("trim cap sms", t.trim_sms, -4);
+
+    t = base_trim();
+    t.held_sms = 2;
+    t.n_ff = 2.0f;
+    trim_feed(&t, 110000.0, 100, 0.01f);
+    expect_int("trim floor n", t.held_sms, 2);
+    expect_int("trim floor moved", t.moved, 0);
+
+    /* 7.5 Hz wave, mean on the target rate. One second must not trim. */
+    t = base_trim();
+    t.dt = 0.001f;
+    for (int i = 0; i < 1000; i++) {
+        double phase = 2.0 * 3.141592653589793 * 7.5 * (double)i * 0.001;
+        double rate = 100000.0 * (1.0 + 0.04 * sin(phase));
+        t.dpulse = (unsigned long long)(rate * 0.001 + 0.5);
+        gputronic_law_slow_trim(&t);
+        if (t.moved) {
+            fprintf(stderr, "FAIL trim wave moved at tick %d\n", i);
+            g_fail++;
+            break;
+        }
+    }
+    expect_int("trim wave n", t.held_sms, 56);
+
+    /* After a trim, the deadband hold still freezes the integral. */
+    GPUtronicLawPi s = base_pi();
+    s.z = 1.45f;
+    s.integral = 0.4f;
+    s.held_sms = 55;
+    s.n_ff = 55.0f;
+    gputronic_law_pi_tick(&s, 1e-5f);
+    expect_int("trim then db n", s.n_cmd, 55);
+    expect_bits("trim then db i", s.integral, bits(0.4f));
+}
+
 int main(void) {
     test_deadband_holds();
     test_smooth_deadband_p();
@@ -692,6 +792,7 @@ int main(void) {
     test_admit_slope_and_side();
     test_fit_table();
     test_fit_saved_tables();
+    test_slow_trim();
     if (g_fail) {
         fprintf(stderr, "host-check FAIL %d\n", g_fail);
         return 1;
